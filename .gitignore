@@ -1,0 +1,12 @@
+node_modules/
+.clasp.json
+.env
+.env.*
+coverage/
+*.log
+dist/
+.vercel/
+setupenv.txt
+*.zip
+stitch_notulenai_meeting_workspace_ui/
+.secrets/

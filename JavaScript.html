@@ -1,0 +1,743 @@
+<script>
+'use strict';
+/* SPA, perekam, IndexedDB, upload resumable, review dan preview. */
+const $=id=>document.getElementById(id);
+const S={user:null,token:'',jobs:[],templates:[],settings:{},users:[],source:'UPLOAD',media:null,drive:null,job:null,
+  busy:0,segmentPage:0,dirty:false,editSequence:0,savePromise:null,pollTimer:null,chart:null,previewDirty:false,templateFilter:'ALL',editingTemplateId:''};
+const STATUS={DRAFT:'Draf',UPLOADING:'Upload tertunda',QUEUED:'Dalam antrean',TRANSCRIBING:'Transkripsi',IN_REVIEW:'Perlu review',
+  REVIEWED:'Review selesai',FORMATTING:'Menyusun notulen',FORMATTED_PREVIEW:'Preview siap',PUBLISHING:'Membuat dokumen',COMPLETED:'Selesai',
+  NEEDS_ATTENTION:'Perlu tindakan',CANCELED:'Dibatalkan',DELETE_PENDING:'Menunggu penghapusan',DELETED:'Dihapus'};
+const ACTIVE=['QUEUED','TRANSCRIBING','FORMATTING','PUBLISHING','DELETE_PENDING'];
+const R={stream:null,recorder:null,context:null,analyser:null,frame:null,tick:null,elapsed:0,started:0,chunks:[],id:null,mime:'',chain:Promise.resolve(),localOk:false,interrupted:false,wake:null};
+const U={running:false,paused:false,canceled:false,jobId:null,parts:[],controller:null};
+let toastTimer,saveTimer,dbPromise,ffmpegPromise,audioUrl,inputUrl;
+
+function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function formatTime(sec){const n=Math.max(0,Math.floor(Number(sec)||0));return [Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,'0')).join(':');}
+function bytes(n){return n>=1024*1024?(n/1024/1024).toFixed(1)+' MB':Math.round(n/1024)+' KB';}
+function show(id,on=true){const el=$(id);if(el)el.classList.toggle('hidden',!on);}
+function toast(message,error=false){clearTimeout(toastTimer);$('toast').textContent=message;$('toast').className='toast-message'+(error?' error':'');toastTimer=setTimeout(()=>show('toast',false),error?11000:4500);}
+function fail(e){toast(e.message||String(e),true);}
+function getToken(){if(S.token)return S.token;try{S.token=sessionStorage.getItem('notulenai-token')||'';}catch(e){}return S.token;}
+function setToken(token){S.token=token||'';try{if(S.token)sessionStorage.setItem('notulenai-token',S.token);else sessionStorage.removeItem('notulenai-token');}catch(e){}}
+function showAuth(ok){show('loginScreen',!ok);show('appLayout',ok);}
+async function call(action,input={},quiet=false){
+  if(!window.NotulenAPI&&!window.google?.script?.run)throw new Error('Layanan aplikasi belum tersedia. Muat ulang halaman.');
+  const payload=Object.assign({},input||{}), token=getToken();
+  if(token&&action!=='login')payload._token=token;
+  if(!quiet){S.busy++;show('busy');}
+  try{
+    const r=await requestApi(action,payload);
+    if(!r?.success)throw new Error(r?.message||'Server tidak memberikan respons.');
+    return r.data;
+  }
+  catch(e){
+    if(/^Sesi /.test(e.message||'')&&action!=='login'&&action!=='logout'){
+      clearTimeout(S.pollTimer);S.user=null;S.job=null;setToken('');showAuth(false);
+      $('loginError').textContent=e.message;show('loginError');
+    }
+    throw e;
+  }
+  finally{if(!quiet){S.busy--;show('busy',S.busy>0);}}
+}
+function requestApi(action,payload){
+  if(window.NotulenAPI)return window.NotulenAPI.request(action,payload);
+  return new Promise((resolve,reject)=>google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(new Error(e.message||'Koneksi gagal.'))).api(action,payload));
+}
+function bind(id,event,fn){const el=$(id);if(!el)return;el.addEventListener(event,async e=>{try{await fn(e);}catch(err){fail(err);}});}
+async function confirmAction(message,title='Konfirmasi'){
+  if($('confirmDialog').open)return false;
+  $('confirmTitle').textContent=title;$('confirmMessage').textContent=message;$('confirmDialog').returnValue='';$('confirmDialog').showModal();
+  return new Promise(resolve=>$('confirmDialog').addEventListener('close',()=>resolve($('confirmDialog').returnValue==='ok'),{once:true}));
+}
+function protectedWork(){return U.running||S.dirty||S.previewDirty||R.recorder&&R.recorder.state!=='inactive';}
+async function navigate(page){
+  if(page==='settings'&&S.user?.role!=='ADMIN')page='home';
+  if(protectedWork()&&page!=='new'&&R.recorder?.state!=='inactive'&&R.recorder){toast('Hentikan rekaman sebelum berpindah halaman.',true);return;}
+  if(S.dirty&&page!=='job'){await flushReview();}
+  if(S.previewDirty&&page!=='job'){await savePreview();}
+  document.querySelectorAll('.page').forEach(el=>el.classList.toggle('active',el.id==='page-'+page));
+  document.querySelectorAll('[data-nav]').forEach(el=>el.classList.toggle('active',el.dataset.nav===page));
+  $('pageTitle').textContent=({home:'Ringkasan',new:'Transkripsi baru',history:'Riwayat transkripsi',job:'Ruang kerja notulen',templates:'Template notulen',settings:'Pengaturan'})[page]||'NotulenAI';
+  if(page==='history')renderHistory();if(page==='templates')renderTemplates();if(page==='settings')renderSettings();
+  if(page!=='new'&&R.stream&&!R.recorder)releaseMicrophone();
+  window.scrollTo({top:0,behavior:'instant'});
+}
+function chip(status){const cls=status==='COMPLETED'||status==='REVIEWED'?'green':status==='NEEDS_ATTENTION'?'red':['IN_REVIEW','UPLOADING','DELETE_PENDING'].includes(status)?'amber':'';return `<span class="status-chip ${cls}">${esc(STATUS[status]||status)}</span>`;}
+function jobEntries(jobs){if(!jobs.length)return '<div class="empty-state"><strong>Belum ada transkripsi</strong>Mulai dengan upload file atau rekam langsung.</div>';return jobs.map(j=>{const icon=j.source==='RECORDING'?'mic':j.source==='DRIVE'?'add_to_drive':'upload_file';const srcLabel=j.source==='RECORDING'?'Rekaman':j.source==='DRIVE'?'Google Drive':'File media';return `<div class="job-entry"><div class="job-icon ${j.source==='DRIVE'?'is-drive':''}" aria-hidden="true"><span class="material-symbols-outlined">${icon}</span></div><div class="job-info"><button class="job-title" data-open-job="${esc(j.id)}">${esc(j.title)}</button><div class="job-meta">${esc(new Date(j.created).toLocaleDateString('id-ID',{day:'numeric',month:'short',year:'numeric'}))} · ${formatTime(j.duration)} · ${srcLabel}</div></div><div class="job-entry-right">${chip(j.status)}</div></div>`;}).join('');}
+function renderDashboard(){
+  const all=S.jobs,reviewList=all.filter(j=>j.status==='IN_REVIEW'),review=reviewList.length,completed=all.filter(j=>j.status==='COMPLETED').length;
+  const rawName=(S.user?.email||'').split('@')[0].replace(/[._-]+/g,' ').trim(),displayName=rawName?rawName.replace(/\b\w/g,c=>c.toUpperCase()):'';
+  $('greetingTitle').textContent=displayName?'Selamat datang, '+displayName:'Ringkasan ruang kerja';
+  $('greetingSubtitle').textContent=review?`${review} transkrip menunggu pemeriksaan Anda sebelum penyusunan notulen.`:all.length?'Semua pekerjaan tersimpan rapi. Lanjutkan dari riwayat atau mulai sesi baru.':'Belum ada transkripsi. Mulai dengan merekam atau mengunggah media rapat.';
+  const urgent=reviewList[0];
+  $('urgentBanner').className='urgent-strip'+(urgent?' is-amber':'');
+  $('urgentBanner').innerHTML=urgent
+    ?`<div class="urgent-strip-bar" aria-hidden="true"></div><div class="urgent-strip-body"><div class="urgent-strip-icon" aria-hidden="true"><span class="material-symbols-outlined">assignment_late</span></div><div><span class="status-chip amber">TINDAKAN PRIORITAS · PERLU REVIEW</span><p class="mb-0 mt-1">Transkrip <strong>"${esc(urgent.title)}"</strong> telah selesai diproses dan menunggu review manusia.</p></div></div><button class="btn btn-primary" data-open-job="${esc(urgent.id)}" type="button"><span>Buka review</span><span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></button>`
+    :`<div class="urgent-strip-bar" aria-hidden="true"></div><div class="urgent-strip-body"><div class="urgent-strip-icon" aria-hidden="true"><span class="material-symbols-outlined">mic</span></div><div><span class="soft-badge">MULAI CEPAT</span><p class="mb-0 mt-1">Rekam rapat langsung dari perangkat atau unggah audio/video untuk memulai transkripsi.</p></div></div><button class="btn btn-primary" data-nav="new" type="button"><span>Mulai transkripsi</span><span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></button>`;
+  const rate=all.length?Math.round((completed/all.length)*100):0,totalMins=Math.round(all.reduce((n,j)=>n+(Number(j.duration)||0),0)/60);
+  $('stats').innerHTML=[
+    ['Total transkripsi',all.length,'audio_file','','Repositori sesi Anda'],
+    ['Perlu review',review,'rule','is-primary',review?'Menunggu verifikasi notulis':'Tidak ada antrean review'],
+    ['Notulen selesai',completed,'task_alt','is-green',all.length?`${rate}% tingkat penyelesaian`:'Belum ada dokumen'],
+    ['Durasi media',totalMins+' mnt','schedule','',totalMins>=60?`Setara ${(totalMins/60).toFixed(1)} jam audio`:'Total durasi terproses']
+  ].map(([k,v,ic,cls,sub])=>`<div class="stat"><div class="stat-top"><small>${k}</small><span class="stat-icon ${cls}" aria-hidden="true"><span class="material-symbols-outlined">${ic}</span></span></div><strong>${v}</strong><span class="stat-sub">${sub}</span></div>`).join('');
+  $('recentJobs').innerHTML=jobEntries(all.slice(0,4));
+  $('chartCenterTotal').textContent=String(all.length);
+  $('insight').textContent=review?`${review} transkrip menunggu pemeriksaan Anda sebelum disusun menjadi notulen.`:all.length?'Semua status tersimpan. Anda dapat melanjutkan pekerjaan melalui riwayat.':'Mulai rekaman pertama Anda. Transkrip selalu diperiksa sebelum diterbitkan.';
+  const s=S.settings||{};
+  $('aiStatusCard').innerHTML=`<div class="ai-status-row"><span>Layanan AI</span><span class="ai-status-badge ${s.aiConfigured?'ok':'warn'}">${s.aiConfigured?'Terkonfigurasi':'Belum diatur'}</span></div><div class="ai-status-row"><span>Model Gemini</span><strong>${esc(s.model||'—')}</strong></div><div class="ai-status-row"><span>Provider Tambahan</span><strong>${esc([s.routerConfigured?'Router':null,s.groqConfigured?'Groq':null].filter(Boolean).join(' · ')||'Opsional tidak aktif')}</strong></div><div class="ai-status-row"><span>Retensi Data</span><strong>${Number(s.retentionDays||90)} hari</strong></div>`;
+  if(window.Chart){const dark=document.documentElement.dataset.theme==='dark';const counts=[completed,review,all.filter(j=>ACTIVE.includes(j.status)).length,all.filter(j=>!ACTIVE.includes(j.status)&&!['COMPLETED','IN_REVIEW'].includes(j.status)).length];
+    if(S.chart)S.chart.destroy();S.chart=new Chart($('statusChart'),{type:'doughnut',data:{labels:['Selesai','Perlu review','Diproses','Lainnya'],datasets:[{data:counts.some(Boolean)?counts:[0,0,0,1],backgroundColor:dark?['#5b8cff','#f59e0b','#8ea9ff','#334155']:['#004ac6','#d97706','#3755c3','#c3c6d7'],borderWidth:0}]},options:{maintainAspectRatio:false,cutout:'74%',plugins:{legend:{position:'bottom',labels:{boxWidth:8,boxHeight:8,usePointStyle:true,font:{size:11},color:getComputedStyle(document.documentElement).getPropertyValue('--muted')}}}}});
+  }
+}
+function renderHistory(){
+  const all=Array.isArray(S.jobs)?S.jobs:[],search=($('jobSearch').value||'').toLowerCase().trim(),status=$('jobFilter').value,sort=$('historySort')?.value||'newest';
+  const reviewCount=all.filter(j=>j.status==='IN_REVIEW').length,completedCount=all.filter(j=>j.status==='COMPLETED').length,
+    attnCount=all.filter(j=>j.status==='NEEDS_ATTENTION').length,queuedCount=all.filter(j=>j.status==='QUEUED').length,
+    uploadingCount=all.filter(j=>j.status==='UPLOADING').length,
+    totalMins=Math.round(all.reduce((n,j)=>n+(Number(j.duration)||0),0)/60);
+  $('historyRetentionNote').textContent='Retensi otomatis '+Number(S.settings?.retentionDays||90)+' hari aktif. Seluruh media, transkrip, dan dokumen final tersimpan pada Google Drive aplikasi organisasi.';
+  $('historyStats').innerHTML=[
+    ['Total Berkas Sesi',all.length,'folder_open','Seluruh sesi tersimpan'],
+    ['Perlu Review',reviewCount,'rule',reviewCount?'Menunggu verifikasi notulis':'Tidak ada antrean'],
+    ['Selesai & Terbit',completedCount,'task_alt','Dokumen resmi tervalidasi'],
+    ['Total Durasi Audio',totalMins+' mnt','schedule',totalMins>=60?`Setara ${(totalMins/60).toFixed(1)} jam media`:'Akumulasi rekaman']
+  ].map(([k,v,ic,sub])=>`<div class="history-stat-card"><div class="history-stat-head"><span>${k}</span><span class="material-symbols-outlined" aria-hidden="true">${ic}</span></div><div class="history-stat-value">${v}</div><div class="history-stat-sub">${sub}</div></div>`).join('');
+  $('historyFilterPills').innerHTML=[
+    ['','Semua',all.length],['IN_REVIEW','Perlu review',reviewCount],['COMPLETED','Selesai',completedCount],
+    ['NEEDS_ATTENTION','Perlu tindakan',attnCount],['QUEUED','Antrean',queuedCount],['UPLOADING','Upload tertunda',uploadingCount]
+  ].map(([val,lbl,cnt])=>`<button type="button" class="filter-pill ${status===val?'active':''}" role="tab" aria-selected="${status===val}" data-history-filter="${val}"><span>${lbl}</span><span class="pill-count">${cnt}</span></button>`).join('');
+  const filtered=all.filter(j=>String(j.title||'').toLowerCase().includes(search)&&(!status||j.status===status)).slice().sort((a,b)=>{
+    if(sort==='oldest')return new Date(a.created||0)-new Date(b.created||0);
+    if(sort==='duration')return (Number(b.duration)||0)-(Number(a.duration)||0);
+    if(sort==='title')return String(a.title||'').localeCompare(String(b.title||''),'id');
+    return new Date(b.created||0)-new Date(a.created||0);
+  });
+  if(!filtered.length){
+    $('historyJobs').innerHTML=`<div class="empty-state"><strong>${all.length?'Tidak ada hasil yang cocok':'Belum ada transkripsi'}</strong>${all.length?'Ubah kata kunci pencarian atau pilih filter status lain.':'Mulai dengan upload file, impor Google Drive, atau rekam langsung.'}</div>`;
+    return;
+  }
+  $('historyJobs').innerHTML='<div class="history-list-header"><span>Sesi Rapat</span><span>Durasi &amp; Sumber</span><span>Status Validasi</span><span>Hasil Berkas</span><span style="text-align:right">Tindakan</span></div>'+filtered.map(j=>{
+    const icon=j.source==='RECORDING'?'mic':j.source==='DRIVE'?'add_to_drive':'upload_file';
+    const iconTone=j.status==='COMPLETED'?'is-done':j.status==='IN_REVIEW'?'is-review':j.status==='NEEDS_ATTENTION'?'is-error':ACTIVE.includes(j.status)?'is-active':'';
+    const srcLabel=j.source==='RECORDING'?'Rekaman':j.source==='DRIVE'?'Google Drive':'File media';
+    const dt=j.created?new Date(j.created).toLocaleDateString('id-ID',{day:'numeric',month:'short',year:'numeric'}):'—';
+    const durStr=formatTime(j.duration),o=j.output;
+    let progressHtml='';
+    if(ACTIVE.includes(j.status)&&Number(j.partCount)>0){
+      const partTotal=Math.max(1,Number(j.partCount)),doneParts=Math.min(partTotal,Math.max(0,Number(j.done)||0)),pct=Math.min(100,Math.round((doneParts/partTotal)*100));
+      progressHtml=`<div class="history-progress-wrap"><div class="history-progress-meta"><span>Bagian ${doneParts}/${partTotal}</span><span>${pct}%</span></div><div class="history-progress-track" aria-hidden="true"><div class="history-progress-fill" style="width:${pct}%"></div></div></div>`;
+    }
+    const docsHtml=o&&(o.docId||o.pdfId||o.docxId)
+      ?`<div class="history-doc-pills">${o.docId?`<button type="button" class="doc-mini-pill" data-document="${esc(o.docId)}" data-kind="doc"><span class="material-symbols-outlined" aria-hidden="true">description</span>Docs</button>`:''}${o.pdfId?`<button type="button" class="doc-mini-pill" data-document="${esc(o.pdfId)}" data-kind="file"><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span>PDF</button>`:''}${o.docxId?`<button type="button" class="doc-mini-pill" data-document="${esc(o.docxId)}" data-kind="file"><span class="material-symbols-outlined" aria-hidden="true">article</span>DOCX</button>`:''}</div>`
+      :'';
+    const ctaHtml=j.status==='IN_REVIEW'
+      ?`<button type="button" class="btn btn-primary btn-sm" data-open-job="${esc(j.id)}"><span>Mulai Review</span><span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></button>`
+      :j.status==='NEEDS_ATTENTION'
+        ?`<button type="button" class="btn btn-danger-soft btn-sm" data-open-job="${esc(j.id)}"><span class="material-symbols-outlined" aria-hidden="true">refresh</span><span>Coba lagi</span></button>`
+        :(j.status==='UPLOADING'||j.status==='DRAFT')
+          ?`<button type="button" class="btn btn-outline-primary btn-sm" data-open-job="${esc(j.id)}">Lanjutkan</button>`
+          :`<button type="button" class="btn btn-outline-secondary btn-sm" data-open-job="${esc(j.id)}">${j.status==='COMPLETED'?'Lihat notulen':ACTIVE.includes(j.status)?'Pantau proses':'Buka'}</button>`;
+    return `<div class="history-row"><div class="history-head-group"><div class="history-source-icon ${iconTone}" aria-hidden="true"><span class="material-symbols-outlined">${icon}</span></div><div class="history-title-wrap"><button type="button" class="history-title-btn" data-open-job="${esc(j.id)}">${esc(j.title)}</button><div class="history-submeta history-desktop-sub">${esc(dt)}${j.owner?' · '+esc(j.owner):''}</div><div class="history-submeta history-mobile-sub">${esc(dt)} · ${durStr} · ${srcLabel}</div></div></div><div class="history-meta-stack history-desktop-meta"><strong>${durStr}</strong><small>${srcLabel}</small></div><div class="history-foot-group"><div class="history-status-cell">${chip(j.status)}${j.stale?'<div class="history-submeta">Perlu sinkronisasi</div>':''}${progressHtml}</div><div class="history-docs-cell">${docsHtml}</div><div class="history-action-cell">${ctaHtml}</div></div></div>`;
+  }).join('');
+}
+async function refresh(){S.jobs=await call('listJobs',{},true);renderDashboard();renderHistory();}
+async function bootstrap(initialData){
+  if(!getToken()){showAuth(false);return;}
+  try{const data=initialData||await call('bootstrap');Object.assign(S,data);showAuth(true);
+    const email=S.user?.email||'';
+    if($('account'))$('account').textContent=email;
+    if($('avatar'))$('avatar').textContent=(email||'N')[0].toUpperCase();
+    if($('topUserEmail')){$('topUserEmail').textContent=email;$('topUserEmail').title=email;}
+    if($('topUserRole'))$('topUserRole').textContent=ROLE_LABEL[S.user?.role]||S.user?.role||'—';
+    if($('appVersion'))$('appVersion').textContent='v'+(data.version||'');
+    try{if($('topDate'))$('topDate').textContent=new Date().toLocaleDateString('id-ID',{weekday:'long',day:'numeric',month:'long',year:'numeric'});}catch(_){}
+    show('navSettings',S.user.role==='ADMIN');show('mobileNavSettings',S.user.role==='ADMIN');if(S.user.role!=='ADMIN'&&$('page-settings')?.classList.contains('active'))await navigate('home');
+    if($('meetingDate'))$('meetingDate').value=new Date().toLocaleDateString('en-CA');
+    renderDashboard();renderHistory();renderTemplates();renderSettings();syncThemeIcons();
+    show('drivePicker',!!(S.settings.pickerKey&&S.settings.pickerClientId&&S.settings.pickerProject));
+    if(!S.settings.aiConfigured)toast('Admin perlu mengisi GEMINI_API_KEY sebelum memulai transkripsi.',true);
+    await loadRecoveries();schedulePoll();
+  }catch(e){if(getToken()){showAuth(true);if($('bootError'))$('bootError').textContent=e.message;show('bootError');}}
+}
+function schedulePoll(){clearTimeout(S.pollTimer);if(!S.user||!getToken())return;S.pollTimer=setTimeout(async()=>{
+  try{if(!document.hidden&&S.user&&getToken()){await refresh();if(S.job&&ACTIVE.includes(S.job.status)&&!S.dirty&&!S.previewDirty)await openJob(S.job.id,false);}}
+  catch(e){$('networkText').textContent='Sinkronisasi tertunda';}finally{schedulePoll();}
+},document.hidden?30000:10000);}
+
+/* IndexedDB berisi Blob; tidak menyimpan audio di localStorage. */
+function localDb(){if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{if(!window.indexedDB)return reject(new Error('IndexedDB tidak tersedia.'));const req=indexedDB.open('notulenai-private-v1',1);req.onupgradeneeded=()=>req.result.createObjectStore('items',{keyPath:'id'});req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);req.onblocked=()=>reject(new Error('Tutup tab NotulenAI lain untuk membuka penyimpanan lokal.'));});return dbPromise;}
+async function localOp(mode,fn){const db=await localDb();return new Promise((resolve,reject)=>{const tx=db.transaction('items',mode),req=fn(tx.objectStore('items'));let value;req.onsuccess=()=>{value=req.result;};tx.oncomplete=()=>resolve(value);tx.onerror=()=>reject(tx.error||req.error);tx.onabort=()=>reject(tx.error||new Error('Penyimpanan lokal dibatalkan.'));});}
+const localPut=obj=>localOp('readwrite',s=>s.put(obj));
+const localGet=id=>localOp('readonly',s=>s.get(id));
+const localAll=()=>localOp('readonly',s=>s.getAll());
+const localDelete=id=>localOp('readwrite',s=>s.delete(id));
+async function removeRecording(id){const all=await localAll();const db=await localDb();await new Promise((resolve,reject)=>{const tx=db.transaction('items','readwrite'),store=tx.objectStore('items');all.filter(x=>x.id===id||x.recordingId===id).forEach(x=>store.delete(x.id));tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}
+async function loadRecoveries(){
+  try{const items=(await localAll()).filter(x=>x.kind==='recording'&&x.owner===S.user?.email);$('recoveries').innerHTML=items.map(x=>`<div class="template-row"><div><strong>${esc(new Date(x.created).toLocaleString('id-ID'))}</strong><div class="help">${formatTime(x.duration)} · ${esc(x.mime)}</div></div><div><button class="btn btn-outline-primary" data-recover="${esc(x.id)}">Pulihkan</button> <button class="text-button" data-delete-recording="${esc(x.id)}">Hapus lokal</button></div></div>`).join('');show('recoveryPanel',items.length>0);
+  }catch(e){show('recoveryPanel',false);}
+}
+async function recoverRecording(id){
+  const meta=await localGet(id);if(!meta||meta.owner!==S.user.email)throw new Error('Rekaman lokal tidak tersedia untuk akun ini.');
+  const chunks=(await localAll()).filter(x=>x.recordingId===id).sort((a,b)=>a.sequence-b.sequence);
+  if(!chunks.length)throw new Error('Belum ada bagian rekaman yang tersimpan.');
+  if(chunks.some((x,i)=>x.sequence!==i))throw new Error('Urutan bagian rekaman tidak lengkap. Salinan ini belum dapat digunakan.');
+  const blob=new Blob(chunks.map(x=>x.blob),{type:meta.mime});S.source='RECORDING';S.drive=null;
+  await selectSource('RECORDING');await selectMedia(new File([blob],'rekaman-pemulihan.'+extension(meta.mime),{type:meta.mime}),{recordingId:id,duration:meta.duration,recovered:true});
+  toast('Pemulihan tersedia. Dengarkan audio dan periksa kelengkapannya sebelum upload.');
+}
+
+/* Perekam dengan waktu aktif, kontrol izin, checkpoint berurutan, dan pelepasan track. */
+function recordingSeconds(){return (R.elapsed+(R.started?performance.now()-R.started:0))/1000;}
+function extension(mime){return mime.includes('mp4')?'m4a':mime.includes('ogg')?'ogg':mime.includes('mpeg')?'mp3':'webm';}
+function updateRecorder(){
+  const state=R.recorder?.state||'inactive',active=state!=='inactive';
+  $('startRecord').disabled=!R.stream||active;$('pauseRecord').disabled=!active;$('stopRecord').disabled=!active;
+  $('microphone').disabled=active||!R.stream;$('enableMic').disabled=active;
+  $('pauseRecord').textContent=state==='paused'?'Lanjutkan':'Jeda';
+  $('recordState').textContent=state==='recording'?'Sedang merekam':state==='paused'?'Dijeda':R.stream?'Mikrofon siap':'Belum aktif';
+  $('micEmblem').classList.toggle('recording',state==='recording');
+  $('recordTimer').textContent=formatTime(recordingSeconds());
+}
+async function enableMicrophone(){
+  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw new Error('Browser ini tidak menyediakan perekaman. Buka URL aplikasi langsung melalui HTTPS atau gunakan upload file.');
+  releaseMicrophone();
+  try{
+    const device=$('microphone').value;R.stream=await navigator.mediaDevices.getUserMedia({audio:device&&device!=='Mikrofon perangkat'?{deviceId:{exact:device},echoCancellation:true,noiseSuppression:true}:{echoCancellation:true,noiseSuppression:true},video:false});
+    const devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
+    $('microphone').innerHTML=devices.map((d,i)=>`<option value="${esc(d.deviceId)}">${esc(d.label||'Mikrofon '+(i+1))}</option>`).join('');
+    const settings=R.stream.getAudioTracks()[0].getSettings();if(settings.deviceId)$('microphone').value=settings.deviceId;
+    const AudioCtx=window.AudioContext||window.webkitAudioContext;R.context=new AudioCtx();await R.context.resume();R.analyser=R.context.createAnalyser();R.analyser.fftSize=256;R.context.createMediaStreamSource(R.stream).connect(R.analyser);
+    const samples=new Uint8Array(R.analyser.fftSize);let quietSince=performance.now();
+    const meter=()=>{if(!R.analyser)return;R.analyser.getByteTimeDomainData(samples);let sum=0;samples.forEach(v=>sum+=Math.pow((v-128)/128,2));const level=Math.min(100,Math.sqrt(sum/samples.length)*350);$('levelBar').style.width=level+'%';$('levelMeter').setAttribute('aria-valuenow',Math.round(level));if(level>3)quietSince=performance.now();$('recordHint').textContent=performance.now()-quietSince>10000?'Suara sangat pelan. Periksa mikrofon dan jarak Anda.':'Mikrofon aktif · periksa indikator suara';R.frame=requestAnimationFrame(meter);};meter();
+    R.stream.getAudioTracks().forEach(track=>track.onended=()=>{if(R.recorder&&R.recorder.state!=='inactive'){R.interrupted=true;stopRecording();toast('Mikrofon terputus. Periksa hasil yang masih tersedia.',true);}else releaseMicrophone();});
+    R.elapsed=0;R.started=0;updateRecorder();
+  }catch(e){releaseMicrophone();const messages={NotAllowedError:'Izin mikrofon ditolak atau dibatasi iframe. Izinkan mikrofon pada browser; bila perlu buka URL aplikasi langsung. Anda tetap dapat upload file.',NotFoundError:'Mikrofon tidak ditemukan.',NotReadableError:'Mikrofon sedang tidak dapat digunakan. Tutup aplikasi yang memakainya.',OverconstrainedError:'Mikrofon pilihan tidak tersedia.'};throw new Error(messages[e.name]||e.message);}
+}
+function releaseMicrophone(){
+  if(R.stream)R.stream.getTracks().forEach(t=>{t.onended=null;t.stop();});R.stream=null;
+  if(R.frame)cancelAnimationFrame(R.frame);R.frame=null;R.analyser=null;if(R.context)R.context.close().catch(()=>{});R.context=null;
+  $('levelBar').style.width='0%';$('levelMeter').setAttribute('aria-valuenow','0');updateRecorder();
+}
+async function startRecording(){
+  if(!$('consent').checked)throw new Error('Centang persetujuan hak merekam dan pemrosesan AI sebelum mulai.');
+  if(!R.stream)throw new Error('Aktifkan mikrofon terlebih dahulu.');
+  if(S.media&&!await confirmAction('Rekaman baru akan mengganti media pilihan. Pastikan salinan sebelumnya sudah diunduh.'))return;
+  const candidates=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus','audio/webm'];
+  const mime=candidates.find(m=>MediaRecorder.isTypeSupported(m));R.recorder=new MediaRecorder(R.stream,mime?{mimeType:mime,audioBitsPerSecond:64000}:{});
+  R.mime=R.recorder.mimeType||mime||'audio/webm';R.chunks=[];R.elapsed=0;R.started=0;R.interrupted=false;R.id=crypto.randomUUID();R.localOk=true;R.chain=Promise.resolve();U.jobId=null;
+  try{await localPut({id:R.id,kind:'recording',owner:S.user.email,mime:R.mime,created:new Date().toISOString(),duration:0,finalized:false});$('localSaveState').textContent='Perlindungan lokal aktif. Menunggu bagian audio pertama…';}
+  catch(e){R.localOk=false;if(!await confirmAction('Penyimpanan lokal tidak tersedia. Rekaman hanya berada di memori; refresh atau penutupan tab dapat menghilangkannya. Tetap rekam?')){R.recorder=null;return;}$('localSaveState').textContent='Tanpa perlindungan lokal. Unduh rekaman sebelum meninggalkan halaman.';}
+  const recorder=R.recorder,recordingId=R.id;let sequence=0;
+  recorder.ondataavailable=e=>{
+    if(!e.data?.size)return;R.chunks.push(e.data);const index=sequence++,duration=recordingSeconds();
+    if(R.localOk)R.chain=R.chain.then(async()=>{await localPut({id:recordingId+'-'+index,kind:'chunk',recordingId,sequence:index,blob:e.data});const meta=await localGet(recordingId);meta.duration=duration;meta.updated=new Date().toISOString();await localPut(meta);$('localSaveState').textContent='Bagian audio tersimpan lokal · '+formatTime(duration);}).catch(err=>{
+      R.localOk=false;$('localSaveState').textContent='Penyimpanan lokal gagal/penuh. Hentikan dan unduh rekaman.';toast('Checkpoint lokal gagal. Rekaman dihentikan agar hasil yang tersedia dapat diunduh.',true);if(recorder.state!=='inactive')stopRecording();
+    });
+  };
+  recorder.onerror=()=>{R.interrupted=true;toast('Perekaman mengalami gangguan. Hasil yang tersedia akan ditampilkan.',true);if(recorder.state!=='inactive')stopRecording();};
+  recorder.onstop=async()=>{
+    if(R.started){R.elapsed+=performance.now()-R.started;R.started=0;}clearInterval(R.tick);
+    releaseMicrophone();if(R.wake){R.wake.release().catch(()=>{});R.wake=null;}
+    await R.chain;const duration=Math.min(recordingSeconds(),S.settings.maxSeconds||10800),blob=new Blob(R.chunks,{type:R.mime});
+    if(R.localOk){try{const meta=await localGet(recordingId);meta.duration=duration;meta.finalized=true;await localPut(meta);}catch(e){R.localOk=false;}}
+    if(blob.size&&duration>0)await selectMedia(new File([blob],'rekaman-'+new Date().toISOString().replace(/[:.]/g,'-')+'.'+extension(R.mime),{type:R.mime}),{recordingId,duration,recovered:R.interrupted});
+    else toast('Rekaman kosong. Coba rekam ulang.',true);
+    R.recorder=null;updateRecorder();$('recordState').textContent=R.interrupted?'Rekaman terputus':'Rekaman selesai';$('localSaveState').textContent=R.localOk?'Salinan lokal tersedia. Belum diunggah ke server.':'Unduh salinan sekarang; perlindungan lokal tidak tersedia.';await loadRecoveries();
+  };
+  recorder.start(5000);R.started=performance.now();R.tick=setInterval(()=>{updateRecorder();if(recordingSeconds()>=(S.settings.maxSeconds||10800))stopRecording();},300);
+  if(navigator.wakeLock){try{R.wake=await navigator.wakeLock.request('screen');}catch(e){/* Browser tetap mengendalikan layar. */}}
+  updateRecorder();
+}
+function pauseRecording(){if(!R.recorder)return;if(R.recorder.state==='recording'){R.recorder.pause();R.elapsed+=performance.now()-R.started;R.started=0;}else if(R.recorder.state==='paused'){R.recorder.resume();R.started=performance.now();}updateRecorder();}
+function stopRecording(){if(R.recorder&&R.recorder.state!=='inactive'){if(R.started){R.elapsed+=performance.now()-R.started;R.started=0;}R.recorder.stop();$('recordState').textContent='Menyelesaikan rekaman…';$('stopRecord').disabled=true;}}
+
+/* Analisis dan normalisasi: WASM single-thread, tanpa SharedArrayBuffer. */
+async function script(src){return new Promise((resolve,reject)=>{const tag=document.createElement('script');tag.src=src;tag.onload=resolve;tag.onerror=()=>reject(new Error('Aset eksternal gagal dimuat. Periksa koneksi atau kebijakan jaringan.'));document.head.appendChild(tag);});}
+async function blobUrl(url,type){const res=await fetch(url);if(!res.ok)throw new Error('Gagal memuat mesin konversi ('+res.status+').');return URL.createObjectURL(new Blob([await res.arrayBuffer()],{type}));}
+async function ffmpeg(){
+  if(!ffmpegPromise){
+    let ff;const urls=[];
+    ffmpegPromise=(async()=>{
+      if(!window.FFmpegWASM)await script('https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd/ffmpeg.js');
+      ff=new FFmpegWASM.FFmpeg();
+      const base='https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm';
+      const workerUrl=await blobUrl('https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd/814.ffmpeg.js','text/javascript');urls.push(workerUrl);
+      const coreURL=await blobUrl(base+'/ffmpeg-core.js','text/javascript');urls.push(coreURL);
+      const wasmURL=await blobUrl(base+'/ffmpeg-core.wasm','application/wasm');urls.push(wasmURL);
+      await ff.load({classWorkerURL:workerUrl,coreURL,wasmURL});
+      return ff;
+    })().catch(e=>{
+      if(ff)try{ff.terminate();}catch(_){}
+      urls.forEach(u=>{try{URL.revokeObjectURL(u);}catch(_){}});
+      ffmpegPromise=null;
+      const reason=e&&typeof e==='object'&&e.message?e.message:String(e||'Kesalahan tidak diketahui.');
+      throw new Error('Mesin konversi tidak tersedia: '+reason+' Gunakan audio MP3/M4A/WebM yang lebih kecil atau konversi di perangkat.',{cause:e});
+    });
+  }
+  return ffmpegPromise;
+}
+function nativeProbe(file){return new Promise((resolve,reject)=>{
+  const el=document.createElement('video'),url=URL.createObjectURL(file),timer=setTimeout(()=>done(new Error('Durasi media tidak dapat dibaca browser.')),12000);
+  function done(error){clearTimeout(timer);el.onloadedmetadata=null;el.onerror=null;el.removeAttribute('src');el.load();URL.revokeObjectURL(url);error?reject(error):resolve({duration:el._duration,mime:file.type});}
+  el.preload='metadata';el.onloadedmetadata=()=>{if(Number.isFinite(el.duration)&&el.duration>0){el._duration=el.duration;done();}else done(new Error('Durasi container tidak tersedia.'));};el.onerror=()=>done(new Error('Format membutuhkan konversi.'));el.src=url;
+});}
+async function probe(file){
+  try{return await nativeProbe(file);}catch(e){
+    progress('Memeriksa format media',0,'Memuat decoder untuk membaca durasi dan jalur audio…');const ff=await ffmpeg();let duration=0,hasAudio=false;
+    const onLog=({message})=>{const m=message.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);if(m)duration=Number(m[1])*3600+Number(m[2])*60+Number(m[3]);if(/Stream.*Audio:/.test(message))hasAudio=true;};
+    ff.on('log',onLog);try{await ff.writeFile('probe-input',new Uint8Array(await file.arrayBuffer()));await ff.exec(['-i','probe-input','-t','0','-f','null','-']);}
+    finally{ff.off('log',onLog);try{await ff.deleteFile('probe-input');}catch(e){}}
+    if(!duration||!hasAudio)throw new Error('File tidak dapat dibaca, tidak memiliki audio, atau durasinya tidak diketahui. Konversi dahulu ke MP3/M4A.');return {duration,mime:file.type};
+  }
+}
+async function selectSource(source){
+  if(U.running)throw new Error('Selesaikan atau batalkan upload terlebih dahulu.');
+  if(R.recorder&&R.recorder.state!=='inactive')throw new Error('Hentikan rekaman sebelum mengganti sumber.');
+  if(S.source!==source&&(S.media||S.drive)){
+    if(!await confirmAction('Ganti sumber media? Salinan rekaman lokal yang tersedia tetap disimpan.'))return;
+    S.media=null;S.drive=null;U.jobId=null;show('selectedMedia',false);
+  }
+  S.source=source;document.querySelectorAll('[data-source]').forEach(el=>el.classList.toggle('selected',el.dataset.source===source));
+  show('uploadPanel',source==='UPLOAD');show('recordPanel',source==='RECORDING');if(source==='UPLOAD')releaseMicrophone();
+}
+async function selectMedia(file,options={}){
+  if(U.running)throw new Error('Upload masih berjalan.');
+  if(!file.size||file.size>(S.settings.maxFileBytes||2*1024**3))throw new Error('File kosong atau melebihi batas 2 GB.');
+  let info;try{info=options.duration?{duration:options.duration,mime:file.type}:await probe(file);}finally{if(!U.running)show('uploadProgressPanel',false);}
+  if(info.duration>(S.settings.maxSeconds||10800))throw new Error('Durasi maksimal 180 menit.');
+  S.media={file,duration:info.duration,recordingId:options.recordingId||null,recovered:!!options.recovered};S.drive=null;
+  if(inputUrl)URL.revokeObjectURL(inputUrl);inputUrl=URL.createObjectURL(file);$('inputPlayer').src=inputUrl;
+  $('mediaName').textContent=file.name;$('mediaDetails').textContent=formatTime(info.duration)+' · '+bytes(file.size)+' · '+(file.type||'Format akan dideteksi saat konversi');
+  show('selectedMedia');show('downloadRecording',!!options.recordingId);show('recoveredLabel',!!options.recovered);$('submitMedia').disabled=false;
+}
+function progress(stage,percent,description){show('uploadProgressPanel');$('uploadStage').textContent=stage;$('uploadProgress').value=percent;$('uploadPercent').textContent=Math.round(percent)+'%';$('uploadDescription').textContent=description||'';}
+async function normalize(media){
+  const file=media.file,duration=media.duration;
+  // Jalur native hanya untuk audio umum pendek. Video selalu diekstrak agar tidak mengunggah gambar.
+  const nativeAudio=/^audio\/(mpeg|mp3|wav|x-wav|mp4|aac|ogg|flac|webm)(;|$)/.test(file.type);
+  if(nativeAudio&&duration<=S.settings.partSeconds&&file.size<=S.settings.maxPartBytes)return [{blob:file,mime:file.type.split(';')[0],name:file.name,duration,offset:0}];
+  progress('Konversi & pecah audio',0,'Browser harus tetap terbuka. File besar memerlukan memori yang cukup.');
+  const ff=await ffmpeg(),parts=[];const onProgress=({progress:p})=>progress('Konversi & pecah audio',Math.min(99,Math.max(0,p*100)),'Mengekstrak jalur audio pertama menjadi bagian maksimal 10 menit…');
+  ff.on('progress',onProgress);
+  try{
+    await ff.writeFile('source-input',new Uint8Array(await file.arrayBuffer()));
+    for(let offset=0,index=0;offset<duration-.05;offset+=S.settings.partSeconds,index++){
+      if(U.canceled)throw new Error('Konversi dibatalkan.');
+      const length=Math.min(S.settings.partSeconds,duration-offset),name='part-'+String(index).padStart(3,'0')+'.ogg';
+      const code=await ff.exec(['-ss',String(offset),'-i','source-input','-t',String(length),'-map','0:a:0','-vn','-ac','1','-ar','24000','-c:a','libopus','-b:a','48k',name]);
+      if(code!==0)throw new Error('Konversi audio gagal. Periksa format, jalur audio, atau memori perangkat.');
+      const data=await ff.readFile(name),blob=new Blob([data],{type:'audio/ogg'});await ff.deleteFile(name);
+      if(blob.size>S.settings.maxPartBytes)throw new Error('Potongan hasil konversi terlalu besar.');parts.push({blob,mime:'audio/ogg',name,duration:length,offset});
+      progress('Konversi & pecah audio',(offset+length)/duration*100,`${index+1} bagian audio siap.`);
+    }
+    return parts;
+  }finally{ff.off('progress',onProgress);try{await ff.deleteFile('source-input');}catch(e){}}
+}
+async function fingerprint(blob){const hash=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());return blob.size+':'+Array.from(new Uint8Array(hash)).map(x=>x.toString(16).padStart(2,'0')).join('');}
+async function waitUnpaused(){while(U.paused&&!U.canceled)await new Promise(r=>setTimeout(r,200));if(U.canceled)throw new Error('Upload dibatalkan.');}
+async function uploadPart(id,part,index,totalBytes,doneBytes){
+  const f=await fingerprint(part.blob),request={id,index,name:part.name,mime:part.mime,size:part.blob.size,duration:part.duration,offset:part.offset,fingerprint:f};
+  let session=await call('beginUpload',request);if(session.ready)return;
+  let state=await call('uploadOffset',{id,index},true);
+  if(state.expired){session=await call('beginUpload',request);state={offset:0};}
+  let offset=state.offset||0,attempts=0;const started=performance.now();
+  while(offset<part.blob.size){
+    await waitUnpaused();const end=Math.min(offset+8*1024*1024,part.blob.size);U.controller=new AbortController();
+    try{
+      const r=await fetch(session.url,{method:'PUT',headers:{'Content-Type':part.mime,'Content-Range':`bytes ${offset}-${end-1}/${part.blob.size}`},body:part.blob.slice(offset,end),signal:U.controller.signal});
+      if(![200,201,308].includes(r.status))throw new Error('Upload ditolak ('+r.status+').');
+      offset=end;attempts=0;const elapsed=(performance.now()-started)/1000,rate=offset/Math.max(1,elapsed),remaining=Math.max(0,(totalBytes-doneBytes-offset)/rate);
+      progress('Upload audio',(doneBytes+offset)/totalBytes*100,`Bagian ${index+1}/${U.parts.length} · ${bytes(rate)}/dtk · perkiraan ${Math.ceil(remaining/60)} menit tersisa`);
+    }catch(e){
+      if(U.canceled)throw new Error('Upload dibatalkan.');if(++attempts>3)throw new Error('Upload langsung gagal. Periksa koneksi; bila berulang, minta admin memeriksa konfigurasi upload. Job tersimpan, pilih file yang sama untuk melanjutkan.');
+      await new Promise(r=>setTimeout(r,Math.pow(2,attempts)*1000));const next=await call('uploadOffset',{id,index},true);
+      if(next.expired){session=await call('beginUpload',request);offset=0;}else offset=next.offset;
+    }
+  }
+  await call('finishUpload',{id,index});
+}
+async function submitMedia(){
+  if(U.running)throw new Error('Proses input masih berjalan.');
+  if(R.recorder?.state&&R.recorder.state!=='inactive')throw new Error('Hentikan rekaman sebelum upload.');
+  if(!$('consent').checked)throw new Error('Persetujuan diperlukan.');if(!$('meetingTitle').value.trim())throw new Error('Isi judul rapat.');
+  if(!S.media&&!S.drive)throw new Error('Pilih file atau rekam audio terlebih dahulu.');
+  if(!S.settings.aiConfigured)throw new Error('Admin perlu mengisi GEMINI_API_KEY.');
+  U.running=true;U.canceled=false;U.paused=false;$('pauseUpload').textContent='Jeda upload';$('submitMedia').disabled=true;
+  try{
+    const duration=S.drive?S.drive.duration:S.media.duration;
+    let id=U.jobId;
+    if(id){const existing=await call('getJob',{id});if(!['DRAFT','UPLOADING'].includes(existing.status)){id=null;U.jobId=null;}}
+    if(!id){const j=await call('createJob',{title:$('meetingTitle').value,date:$('meetingDate').value,language:$('language').value,participants:$('participants').value,glossary:$('glossary').value,
+      source:S.drive?'DRIVE':S.media.recordingId?'RECORDING':'UPLOAD',consent:true,duration});id=j.id;U.jobId=id;}
+    if(S.drive){await call('importDrive',{id,fileId:S.drive.id,duration});}
+    else{
+      U.parts=await normalize(S.media);const total=U.parts.reduce((n,p)=>n+p.blob.size,0);let done=0;
+      for(let i=0;i<U.parts.length;i++){await waitUnpaused();await uploadPart(id,U.parts[i],i,total,done);done+=U.parts[i].blob.size;}
+    }
+    await waitUnpaused();await call('queueJob',{id});progress('Audio tersimpan',100,'Transkripsi masuk antrean. Anda boleh menutup tab sekarang.');
+    if(S.media?.recordingId){try{await removeRecording(S.media.recordingId);await loadRecoveries();}catch(e){toast('Upload berhasil. Salinan lokal belum dapat dibersihkan.',true);}}
+    U.jobId=null;U.parts=[];S.media=null;S.drive=null;show('selectedMedia',false);toast('Media tersimpan dan transkripsi masuk antrean.');await refresh();await openJob(id);
+  }finally{U.running=false;U.controller=null;$('submitMedia').disabled=false;}
+}
+async function useDrive(){
+  const link=$('driveLink').value.trim(),m=link.match(/[-\w]{20,}/);if(!m)throw new Error('Tempel tautan atau ID file Drive.');
+  const minutes=Number(window.prompt('Durasi file dalam menit (maksimal 10 menit untuk import langsung):',''));if(!Number.isFinite(minutes)||minutes<=0||minutes>10)throw new Error('Durasi import langsung harus lebih dari 0 sampai 10 menit.');
+  S.drive={id:m[0],duration:minutes*60};S.media=null;$('mediaName').textContent='File Google Drive';$('mediaDetails').textContent=formatTime(minutes*60)+' · akses dan format akan diverifikasi server';$('inputPlayer').removeAttribute('src');show('selectedMedia');show('downloadRecording',false);show('recoveredLabel',false);toast('File Drive dipilih. Lengkapi metadata lalu mulai.');
+}
+async function openPicker(){
+  if(!S.settings.pickerClientId||!S.settings.pickerKey)throw new Error('Google Picker belum dikonfigurasi. Gunakan tautan Drive.');
+  await script('https://accounts.google.com/gsi/client');await script('https://apis.google.com/js/api.js');
+  await new Promise(resolve=>gapi.load('picker',resolve));
+  // Token pengguna berasal dari Google Identity, bukan token akun operasional.
+  const token=await new Promise((resolve,reject)=>{const client=google.accounts.oauth2.initTokenClient({client_id:S.settings.pickerClientId,scope:'https://www.googleapis.com/auth/drive.file',callback:r=>r.error?reject(new Error(r.error)):resolve(r.access_token),error_callback:()=>reject(new Error('Pemilihan Drive dibatalkan.'))});client.requestAccessToken();});
+  new google.picker.PickerBuilder().setDeveloperKey(S.settings.pickerKey).setOAuthToken(token).setAppId(S.settings.pickerProject).setOrigin(window.NotulenAPI?location.origin:google.script.host.origin)
+    .addView(new google.picker.DocsView().setMimeTypes('audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/webm,video/mp4,video/webm,video/quicktime'))
+    .setCallback(async data=>{if(data.action===google.picker.Action.PICKED){try{$('driveLink').value=data.docs[0].id;await useDrive();}catch(e){fail(e);}}}).build().setVisible(true);
+}
+
+/* Workspace job dan review dengan revisi optimistis server. */
+async function openJob(id,go=true){
+  if(S.dirty)await flushReview();if(S.previewDirty)await savePreview();
+  const job=await call('getJob',{id},!go);S.job=job;S.segmentPage=0;S.dirty=false;S.previewDirty=false;
+  $('transcriptSearch').value='';renderJob();if(go)await navigate('job');
+}
+function renderJob(){
+  const j=S.job;if(!j)return;
+  const stepIdx=j.status==='COMPLETED'?4:['FORMATTED_PREVIEW','PUBLISHING'].includes(j.status)?3:j.status==='FORMATTING'?2:j.status==='REVIEWED'?2:j.status==='IN_REVIEW'?1:0;
+  const pipeLabels=['1. Input & Transkripsi','2. Review Transkrip','3. Susun Notulen','4. Dokumen Final'];
+  $('jobPipeline').innerHTML=pipeLabels.map((lbl,idx)=>{const done=idx<stepIdx||(j.status==='COMPLETED'&&idx===3);const act=!done&&idx===stepIdx;return `<span class="pipeline-step ${done?'done':act?'active':''}">${done?'✓ ':''}${lbl}</span>`;})
+    .join('<span class="pipeline-sep" aria-hidden="true">›</span>');
+  const segTotal=j.transcript?.segments?.length;
+  $('jobHeader').innerHTML=`<span class="eyebrow">${j.source==='RECORDING'?'REKAMAN PERANGKAT':j.source==='DRIVE'?'GOOGLE DRIVE':'FILE MEDIA'} · ${formatTime(j.duration)}${segTotal?` · ${segTotal} segmen`:''}</span><h2 class="mt-1 mb-2">${esc(j.title)}</h2><div class="d-flex gap-2 flex-wrap align-items-center">${chip(j.status)}${j.stale?'<span class="status-chip amber">Hasil terdahulu kedaluwarsa</span>':''}</div>`;
+  const actions=[];
+  if(j.status==='NEEDS_ATTENTION')actions.push('<button class="btn btn-primary" data-job-action="retry">Coba lagi dari checkpoint</button>');
+  if(j.status==='UPLOADING'||j.status==='DRAFT')actions.push('<button class="btn btn-primary" data-job-action="resume">Lanjutkan upload</button>');
+  if(['REVIEWED','FORMATTED_PREVIEW','COMPLETED'].includes(j.status))actions.push('<button class="btn btn-outline-secondary" data-job-action="reopen">Buka kembali review</button>');
+  if(!['COMPLETED','CANCELED','DELETED','DELETE_PENDING'].includes(j.status))actions.push('<button class="btn btn-outline-secondary" data-job-action="cancel">Batalkan job</button>');
+  if(!['DELETED','DELETE_PENDING'].includes(j.status))actions.push('<button class="btn btn-outline-danger" data-job-action="delete">Hapus job</button>');
+  $('jobActions').innerHTML=actions.join('');
+  show('jobProgress',ACTIVE.includes(j.status)||!!j.error||['UPLOADING','DRAFT','CANCELED'].includes(j.status));
+  $('jobProgress').innerHTML=`<h3>${esc(STATUS[j.status]||j.status)}</h3><p class="muted">${ACTIVE.includes(j.status)?'Pekerjaan diproses oleh dispatcher terjadwal. Anda boleh menutup halaman ini.':j.status==='UPLOADING'?'Pilih kembali file yang sama untuk melanjutkan upload.':'Lihat tindakan yang tersedia di atas.'}</p><progress class="w-100" max="${Math.max(1,j.partCount)}" value="${j.done}"></progress><p class="help">${j.done}/${j.partCount} bagian transkripsi selesai · ${esc(j.stage)}</p>${j.error?`<div class="alert alert-warning mt-3">${esc(j.error)}</div>`:''}`;
+  show('reviewPanel',!!j.transcript);const editable=j.status==='IN_REVIEW';
+  $('saveTranscript').disabled=!editable;$('approveReview').disabled=!editable;$('replaceAll').disabled=!editable;$('renameSpeaker').disabled=!editable;
+  $('partPlayerSelect').innerHTML=j.parts.map(p=>`<option value="${p.index}">Bagian ${p.index+1}</option>`).join('');
+  if(j.transcript){$('saveStatus').textContent=editable?'Tersimpan · revisi '+j.revision:'Review dikunci · revisi '+j.revision;renderSegments();}
+  show('formatPanel',j.status==='REVIEWED');$('templateSelect').innerHTML=S.templates.map(t=>`<option value="${esc(t.id)}">${esc(t.name)} · v${t.version}</option>`).join('');
+  $('formatJob').disabled=!S.templates.length;
+  show('previewPanel',j.status==='FORMATTED_PREVIEW');if(j.status==='FORMATTED_PREVIEW')renderPreview();
+  show('outputPanel',!!j.output);if(j.output)renderOutput();
+}
+function filteredSegments(){const q=$('transcriptSearch').value.toLowerCase();return (S.job?.transcript?.segments||[]).filter(s=>!q||s.text.toLowerCase().includes(q)||s.speaker.toLowerCase().includes(q));}
+function renderReviewSummary(allSegs){
+  const total=allSegs.length,issues=allSegs.filter(s=>s.text.includes('[tidak jelas]')).length,clean=Math.max(0,total-issues),pct=total?Math.round((clean/total)*100):100;
+  const counts=new Map();allSegs.forEach(s=>{const sp=s.speaker||'Pembicara';counts.set(sp,(counts.get(sp)||0)+1);});
+  const speakers=Array.from(counts.entries());
+  const nextBtn=$('nextIssue');
+  if(nextBtn)nextBtn.innerHTML=`<span class="material-symbols-outlined" aria-hidden="true">flag</span><span>Isu berikutnya${issues?` (${issues})`:''}</span>`;
+  const summaryEl=$('reviewSummary');if(!summaryEl)return;
+  const dash=`${pct}, 100`;
+  summaryEl.innerHTML=`<div class="card-panel summary-card"><div class="panel-heading mb-2"><h3>Validasi Dokumen</h3><span class="status-chip ${issues?'amber':'green'}">${issues?`${pct}% · Perlu periksa`:'100% · Siap dikunci'}</span></div><div class="summary-ring-row"><svg class="summary-ring-svg" viewBox="0 0 36 36" aria-hidden="true"><path stroke="var(--surface-container)" stroke-width="3.5" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"></path><path stroke="${issues?'var(--amber-accent)':'var(--green)'}" stroke-width="3.5" stroke-dasharray="${dash}" stroke-linecap="round" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"></path></svg><div><span class="eyebrow d-block">KESIAPAN SEGMEN</span><strong>${clean} / ${total} segmen bersih</strong></div></div><div class="summary-progress-track" aria-hidden="true"><div class="summary-progress-fill ${issues?'is-amber':''}" style="width:${pct}%"></div></div><div class="summary-metric-grid"><div class="summary-metric-pill"><span class="material-symbols-outlined ${issues?'text-accent':''}" aria-hidden="true">error_outline</span><span><strong>${issues}</strong> titik [tidak jelas]</span></div><div class="summary-metric-pill"><span class="material-symbols-outlined text-green" aria-hidden="true">record_voice_over</span><span><strong>${speakers.length}</strong> pembicara</span></div></div></div><div class="card-panel summary-card"><div class="panel-heading mb-2"><h3>Pembicara Terdeteksi</h3><span class="soft-badge">${speakers.length}</span></div><div class="speaker-list">${speakers.length?speakers.slice(0,12).map(([name,cnt])=>{const init=esc(name.split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join('').toUpperCase()||'P');return `<div class="speaker-row"><div class="d-flex align-items-center gap-2 min-w-0"><span class="speaker-avatar" aria-hidden="true">${init}</span><span class="text-truncate">${esc(name)}</span></div><small class="muted">${cnt} segmen</small></div>`;}).join(''):'<p class="muted mb-0">Belum ada segmen.</p>'}</div></div>`;
+}
+function renderSegments(){
+  const allSegs=S.job?.transcript?.segments||[],segs=filteredSegments(),pages=Math.max(1,Math.ceil(segs.length/40));S.segmentPage=Math.max(0,Math.min(S.segmentPage,pages-1));const editable=S.job?.status==='IN_REVIEW';
+  $('segments').innerHTML=segs.slice(S.segmentPage*40,(S.segmentPage+1)*40).map(s=>{const hasIssue=s.text.includes('[tidak jelas]');const init=esc((s.speaker||'P').split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join('').toUpperCase()||'P');return `<article class="segment ${hasIssue?'issue':''}" data-segment="${esc(s.id)}"><div class="segment-head"><div class="segment-meta-left"><span class="segment-avatar" aria-hidden="true">${init}</span><div class="segment-speaker-wrap"><input class="form-control speaker-input" data-edit-speaker="${esc(s.id)}" value="${esc(s.speaker)}" aria-label="Pembicara segmen ${esc(s.id)}" ${editable?'':'disabled'}></div></div><button class="segment-time-btn" data-seek="${s.start}" type="button" title="Putar dari ${formatTime(s.start)}"><span class="material-symbols-outlined" aria-hidden="true">${hasIssue?'volume_up':'play_circle'}</span><time>${formatTime(s.start)}</time></button></div>${hasIssue?'<div class="segment-issue-row"><span class="material-symbols-outlined" aria-hidden="true">warning</span><span>Ucapan Tidak Jelas Ditemukan</span></div>':''}<textarea class="form-control" rows="2" data-edit-text="${esc(s.id)}" aria-label="Teks segmen ${esc(s.id)}" ${editable?'':'readonly'}>${esc(s.text)}</textarea>${editable?`<div class="segment-foot"><div class="segment-tools"><button type="button" data-segment-action="merge" data-id="${esc(s.id)}"><span class="material-symbols-outlined" aria-hidden="true">call_merge</span><span>Gabung</span></button><button type="button" data-segment-action="split" data-id="${esc(s.id)}"><span class="material-symbols-outlined" aria-hidden="true">call_split</span><span>Pisah</span></button><button type="button" data-segment-action="restore" data-id="${esc(s.id)}">Teks asli</button></div><button type="button" class="segment-del-btn" data-segment-action="delete" data-id="${esc(s.id)}" aria-label="Hapus segmen" title="Hapus segmen"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button></div>`:''}</article>`;}).join('');
+  $('segmentPage').textContent=`${segs.length} segmen · ${S.segmentPage+1}/${pages}`;$('prevSegments').disabled=S.segmentPage===0;$('nextSegments').disabled=S.segmentPage>=pages-1;
+  const bottomEl=$('reviewBottomBar');
+  if(bottomEl){
+    const winStart=Math.max(0,Math.min(S.segmentPage-2,pages-5)),winEnd=Math.min(pages,winStart+5),nums=[];
+    for(let i=winStart;i<winEnd;i++)nums.push(`<button type="button" class="page-num-btn ${i===S.segmentPage?'active':''}" data-page-goto="${i}" ${i===S.segmentPage?'aria-current="page"':''}>${i+1}</button>`);
+    bottomEl.innerHTML=`<div class="bottom-pagination"><div class="bottom-pagination-meta"><span>Hal. ${S.segmentPage+1} dari ${pages} (${segs.length} segmen)</span><span>40 per halaman</span></div><div class="bottom-pagination-controls"><button type="button" class="page-num-btn" data-page-goto="${S.segmentPage-1}" ${S.segmentPage===0?'disabled':''}>Sebelumnya</button>${nums.join('')}<button type="button" class="page-num-btn" data-page-goto="${S.segmentPage+1}" ${S.segmentPage>=pages-1?'disabled':''}>Berikutnya</button></div></div>${editable?'<div class="bottom-lock-cta"><button type="button" class="btn btn-primary w-100" data-trigger-approve><span class="material-symbols-outlined" aria-hidden="true">verified</span><span>Kunci &amp; Lanjutkan Notulen</span></button><p class="help m-0">Status rapat akan diubah menjadi <strong>REVIEWED</strong></p></div>':''}`;
+  }
+  renderReviewSummary(allSegs);
+}
+function markDirty(){S.dirty=true;S.editSequence++;$('saveStatus').textContent='Perubahan belum tersimpan';clearTimeout(saveTimer);saveTimer=setTimeout(()=>flushReview().catch(fail),3500);}
+async function flushReview(){
+  clearTimeout(saveTimer);if(S.savePromise)await S.savePromise;if(!S.dirty||!S.job)return;
+  const job=S.job,sequence=S.editSequence,payload=JSON.parse(JSON.stringify(job.transcript));$('saveStatus').textContent='Menyimpan…';
+  S.savePromise=(async()=>{try{const result=await call('saveReview',{id:job.id,revision:job.revision,transcript:payload},true);job.revision=result.revision;if(S.editSequence===sequence){S.dirty=false;$('saveStatus').textContent='Tersimpan · revisi '+job.revision;}else $('saveStatus').textContent='Ada perubahan baru, menunggu penyimpanan';}catch(e){$('saveStatus').textContent='Gagal menyimpan — perubahan masih di halaman ini';throw e;}finally{S.savePromise=null;}})();
+  await S.savePromise;if(S.dirty)await flushReview();
+}
+async function approveReview(){await flushReview();if(!await confirmAction('Saya telah memeriksa seluruh transkrip dan pembicara. Kunci versi ini untuk penyusunan notulen?','Selesaikan review'))return;await call('approveReview',{id:S.job.id,revision:S.job.revision});await openJob(S.job.id);await refresh();}
+async function segmentAction(action,id){
+  const segs=S.job.transcript.segments,index=segs.findIndex(s=>s.id===id);if(index<0||S.job.status!=='IN_REVIEW')return;const s=segs[index];
+  if(action==='delete'){if(segs.length===1)throw new Error('Transkrip minimal memiliki satu segmen.');if(!await confirmAction('Hapus segmen ini dari versi review?'))return;segs.splice(index,1);}
+  if(action==='merge'){if(index===segs.length-1)return;const next=segs[index+1];s.text+=' '+next.text;s.end=Math.max(s.end,next.end);segs.splice(index+1,1);}
+  if(action==='split'){const area=document.querySelector(`[data-edit-text="${CSS.escape(id)}"]`);const cursor=area?.selectionStart||Math.floor(s.text.length/2);if(cursor<=0||cursor>=s.text.length)throw new Error('Letakkan kursor di bagian teks yang ingin dipisah.');const split=s.start+(s.end-s.start)*(cursor/s.text.length),newSeg={...s,id:crypto.randomUUID(),start:split,text:s.text.slice(cursor).trim()};s.text=s.text.slice(0,cursor).trim();s.end=split;segs.splice(index+1,0,newSeg);}
+  if(action==='restore'){
+    // Raw disediakan endpoint terbatas agar versi asli tidak tersimpan dua kali di browser.
+    const raw=await call('getRawSegment',{id:S.job.id,segmentId:id});if(!raw)throw new Error('Segmen hasil gabung/pisah tidak memiliki pasangan asli.');s.text=raw.text;s.speaker=raw.speaker;s.start=raw.start;s.end=raw.end;
+  }
+  markDirty();renderSegments();
+}
+async function loadAudio(index){const data=await call('getMedia',{id:S.job.id,index});if(audioUrl)URL.revokeObjectURL(audioUrl);const chars=atob(data.base64),array=new Uint8Array(chars.length);for(let i=0;i<chars.length;i++)array[i]=chars.charCodeAt(i);audioUrl=URL.createObjectURL(new Blob([array],{type:data.mime}));$('reviewPlayer').src=audioUrl;$('reviewPlayer').dataset.offset=data.offset;$('reviewPlayer').dataset.index=index;$('partPlayerSelect').value=String(index);}
+async function seekAudio(seconds){const part=S.job.parts.find(p=>seconds>=p.offset&&seconds<p.offset+p.duration)||S.job.parts.at(-1);if(!part)return;if($('reviewPlayer').dataset.index!==String(part.index))await loadAudio(part.index);const player=$('reviewPlayer');if(player.readyState<1)await new Promise(resolve=>player.addEventListener('loadedmetadata',resolve,{once:true}));player.currentTime=Math.max(0,seconds-part.offset);await player.play();}
+async function jobAction(action){const id=S.job.id;
+  if(action==='retry')await call('retryJob',{id});
+  if(action==='reopen'){if(!await confirmAction('Buka kembali review? Preview dan hasil sebelumnya akan ditandai kedaluwarsa.'))return;await call('reopenReview',{id});}
+  if(action==='cancel'){if(!await confirmAction('Batalkan pekerjaan ini? Data yang sudah tersimpan tetap dapat dihapus melalui Hapus job.'))return;await call('cancelJob',{id});}
+  if(action==='delete'){if(!await confirmAction('Media dan transkrip akan dihapus permanen. Lanjutkan?','Hapus job'))return;const keepOutputs=S.job.output?await confirmAction('Pertahankan dokumen final di Arsip Hasil? Pilih Batal untuk ikut menghapus dokumen final.','Cakupan hasil'):false;await call('deleteJob',{id,confirmed:true,keepOutputs});}
+  if(action==='resume'){U.jobId=id;$('meetingTitle').value=S.job.title;$('meetingDate').value=S.job.date;$('language').value=S.job.language;$('participants').value=S.job.participants;$('glossary').value=S.job.glossary;await navigate('new');toast('Pilih file asli yang sama. Potongan yang selesai tidak akan diunggah ulang.');return;}
+  await openJob(id);await refresh();
+}
+
+/* Preview bertipe, evidence segmen, dan dokumen final. */
+function renderPreview(){
+  const p=S.job.preview,t=S.templates.find(t=>t.id===S.job.templateId);if(!p||!t)return;
+  $('publishConfirmed').checked=false;
+  const segments=Array.isArray(S.job.transcript?.segments)?S.job.transcript.segments:[];
+  $('previewFields').innerHTML=t.schema.map(f=>{
+    const v=p.fields?.[f.key],flags=(p.flags||[]).filter(x=>x.field===f.key||x.field.startsWith(f.key+'['));
+    const evidence=(p.evidence||[]).filter(x=>x.field===f.key||x.field.startsWith(f.key+'[')).flatMap(e=>e.segmentIds||[]);const unique=[...new Set(evidence)];
+    let editor;
+    if(f.type==='table'){editor=`<div class="table-responsive"><table class="table preview-table"><thead><tr>${f.columns.map(c=>`<th>${esc(c)}</th>`).join('')}<th></th></tr></thead><tbody>${(Array.isArray(v)?v:[]).map((row,i)=>`<tr>${f.columns.map(c=>`<td><input class="form-control" data-preview-table="${esc(f.key)}" data-row="${i}" data-col="${esc(c)}" value="${esc(row[c]??'')}" aria-label="${esc(c)} baris ${i+1}"></td>`).join('')}<td><button class="text-button" type="button" data-remove-preview-row="${esc(f.key)}" data-row="${i}" aria-label="Hapus baris ${i+1}">×</button></td></tr>`).join('')}</tbody></table></div><button class="text-button" type="button" data-add-preview-row="${esc(f.key)}">＋ Tambah baris</button>`;}
+    else editor=`<textarea class="form-control" data-preview-field="${esc(f.key)}" data-type="${f.type}" aria-label="${esc(f.key)}">${esc(Array.isArray(v)?v.join('\n'):v??'')}</textarea>${f.type==='list'?'<small class="help">Satu butir per baris.</small>':''}`;
+    return `<div class="preview-section-card ${flags.length?'has-flags':''}"><div class="preview-field-head"><label class="preview-field-title">${esc(f.key.replaceAll('_',' '))}${f.required?' *':''}</label><button class="text-button" type="button" data-regenerate="${esc(f.key)}">↻ Regenerasi field</button></div>${editor}${flags.map(x=>`<div class="flag">⚠ ${esc(x.reason)}</div>`).join('')}<div class="evidence-links">${unique.map(id=>{const seg=segments.find(s=>s.id===id);return seg?`<button class="text-button" type="button" data-evidence="${esc(id)}">↗ ${formatTime(seg.start)}</button>`:'';}).join('')}</div></div>`;
+  }).join('');
+  const totalFields=t.schema.length,filledCount=t.schema.filter(f=>{const val=p.fields?.[f.key];return Array.isArray(val)?val.length>0:Boolean(String(val??'').trim());}).length,
+    flagCount=(p.flags||[]).length,evCount=new Set((p.evidence||[]).flatMap(e=>e.segmentIds||[])).size,
+    outputs=Array.isArray(S.job.outputs)?S.job.outputs:[];
+  $('previewSidebar').innerHTML=`<div class="panel-heading mb-1"><div><span class="eyebrow">AUDIT INTEGRITAS AI</span><h4 class="mt-1 mb-0">Kelengkapan &amp; Fakta</h4></div><span class="status-chip ${flagCount?'amber':'green'}">${flagCount?flagCount+' Perhatian':'Terverifikasi'}</span></div><div class="preview-audit-metrics"><div class="preview-audit-stat"><strong>${filledCount}/${totalFields}</strong><span>Field Terisi</span></div><div class="preview-audit-stat"><strong>${flagCount}</strong><span>Peringatan</span></div><div class="preview-audit-stat"><strong>${evCount}</strong><span>Bukti Segmen</span></div></div><p class="help m-0">Template: <strong>${esc(t.name)}</strong></p><div class="version-timeline"><div class="version-item current"><div><strong>Draf Preview v${Number(S.job.previewVersion||1)}</strong><div class="help m-0">Transkrip revisi ${Number(S.job.revision||1)} · Siap diperiksa</div></div><span class="soft-badge">Aktif</span></div>${outputs.slice(0,3).map((out,idx)=>`<div class="version-item"><div><strong>Terbit #${outputs.length-idx}</strong><div class="help m-0">Revisi ${Number(out.revision||1)} · Template v${Number(out.templateVersion||t.version||1)}</div></div><span class="status-chip ${out.stale?'amber':'green'}">${out.stale?'Terdahulu':'Terbit'}</span></div>`).join('')}</div>`;
+}
+function readPreviewInputs(){const fields=JSON.parse(JSON.stringify(S.job.preview.fields));document.querySelectorAll('[data-preview-field]').forEach(el=>{fields[el.dataset.previewField]=el.dataset.type==='list'?el.value.split('\n').map(x=>x.trim()).filter(Boolean):el.value||null;});document.querySelectorAll('[data-preview-table]').forEach(el=>{fields[el.dataset.previewTable][Number(el.dataset.row)][el.dataset.col]=el.value||null;});return fields;}
+async function savePreview(){if(!S.job?.preview)return;const fields=readPreviewInputs();const result=await call('savePreview',{id:S.job.id,previewVersion:S.job.previewVersion,fields});S.job.preview.fields=fields;S.job.previewVersion=result.previewVersion;S.previewDirty=false;toast('Preview tersimpan.');}
+function previewChanged(){S.previewDirty=true;$('publishConfirmed').checked=false;}
+function openDocument(fileId,kind='doc'){
+  if(!/^[\w-]+$/.test(fileId))throw new Error('ID dokumen tidak valid.');
+  $('documentFrame').src=kind==='doc'?`https://docs.google.com/document/d/${fileId}/preview`:`https://drive.google.com/file/d/${fileId}/preview`;
+  $('documentDownload').href=kind==='doc'?`https://docs.google.com/document/d/${fileId}/edit`:`https://drive.google.com/uc?export=download&id=${fileId}`;
+  $('documentDialog').showModal();
+}
+function renderOutput(){
+  const o=S.job.output;if(!o)return;const stale=Boolean(o.stale||S.job.stale),outs=Array.isArray(S.job.outputs)?S.job.outputs:[];
+  $('outputPanel').classList.toggle('stale',stale);
+  $('outputPanel').innerHTML=`<div class="panel-heading"><div><span class="eyebrow">HASIL PENERBITAN RESMI</span><h3 class="mt-1 mb-0">${stale?'Hasil ini belum mengikuti revisi terbaru.':'Notulen Anda sudah tertata &amp; siap dibagikan.'}</h3></div><span class="status-chip ${stale?'amber':'green'}">${stale?'Versi terdahulu':'Dokumen siap'}</span></div><p class="muted mt-2 mb-0">Transkrip revisi ${Number(o.revision||1)} · Template versi ${Number(o.templateVersion||1)}. Akses dokumen mengikuti izin Google Drive.</p><div class="output-format-grid"><button type="button" class="output-format-btn primary-doc" data-document="${esc(o.docId)}" data-kind="doc"><span class="material-symbols-outlined" aria-hidden="true">description</span><span><strong>Buka Google Docs</strong><small>Dokumen kolaborasi resmi</small></span></button><button type="button" class="output-format-btn" data-document="${esc(o.pdfId)}" data-kind="file"><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span><span><strong>Unduh PDF</strong><small>Arsip tetap siap cetak</small></span></button><button type="button" class="output-format-btn" data-document="${esc(o.docxId)}" data-kind="file"><span class="material-symbols-outlined" aria-hidden="true">article</span><span><strong>Unduh DOCX</strong><small>Salinan Microsoft Word</small></span></button></div>${outs.length>1?`<p class="help mt-3 mb-0">${outs.length} versi penerbitan tersimpan pada folder job Google Drive.</p>`:''}`;
+}
+
+function renderTemplates(){
+  const canEdit=['ADMIN','TEMPLATE_ADMIN'].includes(S.user?.role);show('templateForm',canEdit);show('btnNewTemplate',canEdit);
+  const all=Array.isArray(S.templates)?S.templates:[],orgCount=all.filter(t=>t.visibility==='ORG').length,privCount=all.filter(t=>t.visibility!=='ORG').length;
+  $('templateFilterPills').innerHTML=[
+    ['ALL','Semua',all.length],['ORG','Organisasi / ORG',orgCount],['PRIVATE','Pribadi / PRIVATE',privCount]
+  ].map(([val,lbl,cnt])=>`<button type="button" class="filter-pill ${S.templateFilter===val?'active':''}" role="tab" aria-selected="${S.templateFilter===val}" data-template-filter="${val}"><span>${lbl}</span><span class="pill-count">${cnt}</span></button>`).join('');
+  const search=($('templateSearch')?.value||'').toLowerCase().trim();
+  const filtered=all.filter(t=>(S.templateFilter==='ALL'||(S.templateFilter==='ORG'?t.visibility==='ORG':t.visibility!=='ORG'))&&(!search||String(t.name||'').toLowerCase().includes(search)||(t.schema||[]).some(f=>String(f.key||'').toLowerCase().includes(search))));
+  $('templateList').innerHTML=filtered.length?filtered.map(t=>{
+    const keys=t.schema||[],previewKeys=keys.slice(0,6),extra=keys.length-previewKeys.length;
+    return `<div class="template-card ${S.editingTemplateId===t.id?'active':''}"><div class="template-card-head"><h3 class="template-card-title">${esc(t.name)}</h3><div class="d-flex gap-1 align-items-center"><span class="soft-badge">${t.visibility==='ORG'?'ORG':'PRIVATE'}</span><span class="soft-badge">v${Number(t.version||1)}</span></div></div><div class="template-card-meta">${keys.length} placeholder · ${t.visibility==='ORG'?'Organisasi':'Pribadi'}${t.owner?' · '+esc(t.owner):''}</div><div class="template-card-keys">${previewKeys.map(f=>`<span class="template-key-chip">{{${esc(f.key)}}}</span>`).join('')}${extra>0?`<span class="template-key-chip">+${extra} lainnya</span>`:''}</div><div class="template-card-actions"><button type="button" class="btn btn-outline-secondary btn-sm" data-document="${esc(t.docId)}" data-kind="doc">Preview</button>${canEdit&&(t.owner===S.user.email||S.user.role==='ADMIN')?`<button type="button" class="btn btn-outline-secondary btn-sm" data-edit-template="${esc(t.id)}">Edit</button><button type="button" class="text-button" data-delete-template="${esc(t.id)}">Hapus</button>`:''}</div></div>`;
+  }).join(''):`<p class="muted m-0">${all.length?'Tidak ada template yang cocok.':'Belum ada template yang tersedia.'}</p>`;
+}
+function resetTemplateForm(){
+  S.editingTemplateId='';$('templateForm').reset();$('editTemplateId').value='';$('schemaEditor').innerHTML='';
+  $('templateFormVersion').textContent='Template baru';renderTemplates();
+}
+function editTemplate(id){
+  const t=S.templates.find(t=>t.id===id);if(!t)return;
+  S.editingTemplateId=t.id;$('editTemplateId').value=t.id;$('templateName').value=t.name;$('templateDoc').value='https:\x2f\x2fdocs.google.com/document/d/'+t.docId+'/edit';$('templateVisibility').value=t.visibility;
+  $('templateFormVersion').textContent='Versi '+Number(t.version||1);
+  $('schemaEditor').innerHTML=(t.schema||[]).map(f=>{
+    const tLbl=f.type==='table'?'TABEL ('+(f.columns?.length||0)+' KOLOM)':f.type==='list'?'LIST POIN':'TEKS';
+    return `<div class="schema-row-card"><div class="schema-key-wrap"><code class="schema-key-code">{{${esc(f.key)}}}</code><span class="schema-type-badge">${tLbl}</span></div><label class="consent m-0"><input type="checkbox" data-required="${esc(f.key)}" ${f.required?'checked':''}><span>Wajib</span></label><input class="form-control" data-instruction="${esc(f.key)}" value="${esc(f.instruction||'')}" maxlength="600" placeholder="Instruksi penulisan field" aria-label="Instruksi ${esc(f.key)}"></div>`;
+  }).join('');
+  renderTemplates();$('templateForm').scrollIntoView({behavior:'smooth'});
+}
+const ROLE_LABEL={USER:'Pengguna',TEMPLATE_ADMIN:'Admin Template',ADMIN:'Admin Sistem'};
+function syncThemeIcons(){const dark=document.documentElement.dataset.theme==='dark';document.querySelectorAll('.theme-icon').forEach(el=>{el.textContent=dark?'light_mode':'dark_mode';});}
+function toggleTheme(){const theme=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=theme;try{localStorage.setItem('notulenai-theme',theme);}catch(e){}syncThemeIcons();if(S.user)renderDashboard();}
+function togglePassword(inputId,btnId){const el=$(inputId),btn=$(btnId),next=el.type==='password';el.type=next?'text':'password';btn.textContent=next?'Sembunyi':'Lihat';btn.setAttribute('aria-pressed',String(next));}
+function generateRandomPassword(){
+  const pool='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789', arr=new Uint32Array(12);
+  (window.crypto||crypto).getRandomValues(arr);let p=Array.from(arr,v=>pool[v%pool.length]).join('');
+  if(!(/[A-Z]/.test(p)&&/[a-z]/.test(p)&&/\d/.test(p)))p=p.slice(0,9)+'Aa9';
+  $('userPassword').value=p;$('userPassword').type='text';$('toggleUserPassword').textContent='Sembunyi';$('toggleUserPassword').setAttribute('aria-pressed','true');
+}
+function resetUserForm(){
+  $('userForm').reset();$('userEmail').readOnly=false;$('userActive').checked=true;
+  $('userFormTitle').textContent='Tambah pengguna baru';$('userPasswordMode').textContent='Wajib untuk pengguna baru';
+  $('userPasswordHelp').textContent='Minimal 8 karakter. Wajib diisi saat membuat pengguna baru.';
+  $('userPassword').placeholder='Minimal 8 karakter';$('userPassword').type='password';
+  $('toggleUserPassword').textContent='Lihat';$('toggleUserPassword').setAttribute('aria-pressed','false');
+  document.querySelectorAll('.user-card-row.editing').forEach(el=>el.classList.remove('editing'));
+  show('resetUserForm',false);
+}
+async function login(e){
+  if(e&&typeof e.preventDefault==='function')e.preventDefault();
+  const btn=$('loginSubmit');
+  if(btn?.disabled)return;
+  const label=$('loginSubmitLabel');
+  const email=($('loginEmail')?.value||'').trim();
+  const password=$('loginPassword')?.value||'';
+  const errEl=$('loginError');
+
+  if(btn)btn.disabled=true;
+  if(label)label.textContent='Memproses masuk…';
+  if(errEl){
+    errEl.className='alert alert-info';
+    errEl.style.display='block';
+    errEl.textContent='Memverifikasi kredensial ke server…';
+    show('loginError',true);
+  }
+
+  if(!email){
+    if(errEl){
+      errEl.className='alert alert-danger';
+      errEl.textContent='Silakan masukkan email Anda.';
+      show('loginError',true);
+    }
+    if(btn)btn.disabled=false;
+    if(label)label.textContent='Masuk';
+    $('loginEmail')?.focus();
+    return;
+  }
+  if(!password){
+    if(errEl){
+      errEl.className='alert alert-danger';
+      errEl.textContent='Silakan masukkan password Anda.';
+      show('loginError',true);
+    }
+    if(btn)btn.disabled=false;
+    if(label)label.textContent='Masuk';
+    $('loginPassword')?.focus();
+    return;
+  }
+
+  try{
+    if(!window.NotulenAPI&&!window.google?.script?.run){
+      throw new Error('Layanan Google Apps Script tidak terdeteksi. Pastikan halaman dibuka dari URL /exec.');
+    }
+    const res=await call('login',{email,password});
+    if(errEl){
+      errEl.className='alert alert-success';
+      errEl.textContent='Login berhasil! Memuat ruang kerja…';
+      show('loginError',true);
+    }
+    setToken(res.token);
+    if($('loginPassword')){$('loginPassword').value='';$('loginPassword').type='password';}
+    if($('toggleLoginPassword')){$('toggleLoginPassword').textContent='Lihat';$('toggleLoginPassword').setAttribute('aria-pressed','false');}
+    await bootstrap(res.bootstrap);
+  }catch(err){
+    const msg=err?.message||String(err||'Gagal masuk.');
+    if(errEl){
+      errEl.className='alert alert-danger';
+      errEl.textContent=msg;
+      show('loginError',true);
+      errEl.scrollIntoView?.({block:'nearest'});
+    }
+    alert('Pemberitahuan Login:\n' + msg);
+  }finally{
+    if(btn)btn.disabled=false;
+    if(label)label.textContent='Masuk';
+  }
+}
+window.login=login;
+async function logout(){
+  if(protectedWork()&&!await confirmAction('Ada perubahan atau proses aktif. Tetap keluar dari akun?','Keluar'))return;
+  clearTimeout(S.pollTimer);
+  try{if(getToken())await call('logout',{},true);}catch(e){}
+  S.user=null;S.jobs=[];S.users=[];S.job=null;S.dirty=false;S.previewDirty=false;
+  show('navSettings',false);show('mobileNavSettings',false);document.querySelectorAll('.page').forEach(el=>el.classList.toggle('active',el.id==='page-home'));document.querySelectorAll('[data-nav]').forEach(el=>el.classList.toggle('active',el.dataset.nav==='home'));$('pageTitle').textContent='Ringkasan';
+  $('topUserEmail').textContent='—';$('topUserEmail').title='';$('topUserRole').textContent='—';
+  setToken('');show('bootError',false);showAuth(false);$('loginError').textContent='';show('loginError',false);
+}
+function renderSettings(){
+  if(!S.user)return;
+  const s=S.settings||{},users=Array.isArray(S.users)?S.users:[];
+  $('installationStatus').innerHTML=[
+    ['Akun Anda',S.user.email,ROLE_LABEL[S.user.role]||S.user.role],
+    ['Layanan AI',s.aiConfigured?'API key terpasang':'Belum dikonfigurasi',s.model||'Model belum diatur'],
+    ['Retensi Server',(s.retentionDays||90)+' hari','Batas durasi 180 menit per job'],
+    ['Pengguna & Penyimpanan',S.user.role==='ADMIN'?users.length+' akun terdaftar':'Drive Organisasi','Drive aplikasi per pemilik job']
+  ].map(([k,v,sub])=>`<dl class="settings-kpi-card"><dt>${esc(k)}</dt><dd>${esc(v)}<small style="display:block;font-weight:400;margin-top:2px">${esc(sub)}</small></dd></dl>`).join('');
+  show('navSettings',S.user.role==='ADMIN');show('mobileNavSettings',S.user.role==='ADMIN');show('adminSettings',S.user.role==='ADMIN');
+  $('modelName').value=s.model||'';$('retentionDays').value=s.retentionDays||90;
+  $('aiProviderOverview').innerHTML=[
+    ['P1','Router AI (OpenAI-Compatible)',s.routerConfigured?'Endpoint terkonfigurasi di Script Properties':'Opsional tidak aktif',s.routerConfigured?'green':'',true],
+    ['P2','Google Gemini API','Model aktif: '+(s.model||'gemini-2.5-flash'),s.aiConfigured?'green':'amber',true],
+    ['P3','Groq API (Cadangan)',s.groqConfigured?'Terkonfigurasi di Script Properties':'Opsional tidak aktif',s.groqConfigured?'green':'',false]
+  ].map(([tier,title,desc,cls,primary])=>`<div class="provider-tier-card"><div class="provider-tier-left"><span class="provider-tier-badge ${primary?'':'standby'}">${tier}</span><div><strong>${esc(title)}</strong><small>${esc(desc)}</small></div></div><span class="status-chip ${cls}">${cls==='green'?'Tersedia':cls==='amber'?'Perlu Key':'Siaga'}</span></div>`).join('');
+  const q=($('userSearch')?.value||'').toLowerCase().trim(),filteredUsers=users.filter(u=>!q||String(u.email||'').toLowerCase().includes(q)||(ROLE_LABEL[u.role]||u.role||'').toLowerCase().includes(q)),editingEmail=$('userEmail').readOnly?$('userEmail').value:'';
+  $('userList').innerHTML=filteredUsers.length?filteredUsers.map(u=>`<div class="user-card-row ${editingEmail===u.email?'editing':''}"><div class="user-row-main"><div class="user-avatar" aria-hidden="true">${esc((u.email||'?').slice(0,2).toUpperCase())}</div><div><strong class="user-email-label">${esc(u.email)}</strong><div class="user-meta-badges"><span class="soft-badge">${esc(ROLE_LABEL[u.role]||u.role)}</span><span class="status-chip ${u.active?'green':'red'}">${u.active?'Aktif':'Nonaktif'}</span><span class="status-chip ${u.hasPassword?'':'amber'}">${u.hasPassword?'Password aktif':'Belum ada password'}</span></div></div></div><button type="button" class="btn btn-outline-secondary btn-sm" data-edit-user="${esc(u.email)}">Edit</button></div>`).join(''):'<p class="muted m-0">Tidak ada pengguna yang cocok.</p>';
+}
+
+/* Event delegasi menjaga rerender tetap ringan. */
+document.addEventListener('click',async e=>{try{
+  const nav=e.target.closest('[data-nav]');if(nav){e.preventDefault();await navigate(nav.dataset.nav);return;}
+  const source=e.target.closest('[data-source]');if(source){await selectSource(source.dataset.source);return;}
+  const open=e.target.closest('[data-open-job]');if(open){await openJob(open.dataset.openJob);return;}
+  const action=e.target.closest('[data-job-action]');if(action){await jobAction(action.dataset.jobAction);return;}
+  const segment=e.target.closest('[data-segment-action]');if(segment){await segmentAction(segment.dataset.segmentAction,segment.dataset.id);return;}
+  const seek=e.target.closest('[data-seek]');if(seek){await seekAudio(Number(seek.dataset.seek));return;}
+  const recover=e.target.closest('[data-recover]');if(recover){await recoverRecording(recover.dataset.recover);return;}
+  const delLocal=e.target.closest('[data-delete-recording]');if(delLocal){if(await confirmAction('Hapus salinan rekaman lokal dari perangkat ini?')){await removeRecording(delLocal.dataset.deleteRecording);await loadRecoveries();}return;}
+  const doc=e.target.closest('[data-document]');if(doc){openDocument(doc.dataset.document,doc.dataset.kind);return;}
+  const editT=e.target.closest('[data-edit-template]');if(editT){editTemplate(editT.dataset.editTemplate);return;}
+  const delT=e.target.closest('[data-delete-template]');if(delT){if(await confirmAction('Hapus template dari daftar? Dokumen template asli tetap disimpan.')){const id=delT.dataset.deleteTemplate;S.templates=await call('deleteTemplate',{id});if(S.editingTemplateId===id)resetTemplateForm();else renderTemplates();}return;}
+  const editU=e.target.closest('[data-edit-user]');if(editU){const u=S.users.find(u=>u.email===editU.dataset.editUser);if(!u)return;$('userEmail').value=u.email;$('userEmail').readOnly=true;$('userRole').value=u.role;$('userActive').checked=u.active;$('userPassword').value='';$('userFormTitle').textContent='Edit akses: '+u.email;$('userPasswordMode').textContent=u.hasPassword?'Opsional — kosongkan jika tetap':'Wajib diisi (belum ada password)';$('userPasswordHelp').textContent=u.hasPassword?'Kosongkan jika tidak ingin mengganti password pengguna ini.':'Pengguna ini belum memiliki password. Isi password minimal 8 karakter.';$('userPassword').placeholder=u.hasPassword?'Kosongkan jika tidak diganti':'Minimal 8 karakter';document.querySelectorAll('.user-card-row.editing').forEach(el=>el.classList.remove('editing'));editU.closest('.user-card-row')?.classList.add('editing');show('resetUserForm',true);$('userForm').scrollIntoView({behavior:'smooth'});return;}
+  const hFilter=e.target.closest('[data-history-filter]');if(hFilter){$('jobFilter').value=hFilter.dataset.historyFilter;renderHistory();return;}
+  const tFilter=e.target.closest('[data-template-filter]');if(tFilter){S.templateFilter=tFilter.dataset.templateFilter;renderTemplates();return;}
+  const regen=e.target.closest('[data-regenerate]');if(regen){await savePreview();const instruction=window.prompt('Instruksi tambahan untuk gaya/penyajian field. Fakta tetap dari transkrip.','');if(instruction===null)return;await call('regenerateField',{id:S.job.id,previewVersion:S.job.previewVersion,field:regen.dataset.regenerate,instruction});await openJob(S.job.id);return;}
+  const addRow=e.target.closest('[data-add-preview-row]');if(addRow){const key=addRow.dataset.addPreviewRow;S.job.preview.fields=readPreviewInputs();if(!Array.isArray(S.job.preview.fields[key]))S.job.preview.fields[key]=[];S.job.preview.fields[key].push({});previewChanged();renderPreview();return;}
+  const removeRow=e.target.closest('[data-remove-preview-row]');if(removeRow){S.job.preview.fields=readPreviewInputs();S.job.preview.fields[removeRow.dataset.removePreviewRow].splice(Number(removeRow.dataset.row),1);previewChanged();renderPreview();return;}
+  const evidence=e.target.closest('[data-evidence]');if(evidence){const id=evidence.dataset.evidence;const index=S.job.transcript.segments.findIndex(s=>s.id===id);$('transcriptSearch').value='';S.segmentPage=Math.floor(index/40);renderSegments();document.querySelector(`[data-segment="${CSS.escape(id)}"]`)?.scrollIntoView({behavior:'smooth',block:'center'});await seekAudio(S.job.transcript.segments[index].start);}
+  const pageBtn=e.target.closest('[data-page-goto]');if(pageBtn&&!pageBtn.disabled){S.segmentPage=Number(pageBtn.dataset.pageGoto);renderSegments();$('segments').scrollIntoView({behavior:'smooth',block:'start'});return;}
+  const trigApprove=e.target.closest('[data-trigger-approve]');if(trigApprove){await approveReview();return;}
+}catch(err){fail(err);}});
+document.addEventListener('input',e=>{
+  const text=e.target.dataset.editText,speaker=e.target.dataset.editSpeaker;
+  if((text||speaker)&&S.job?.status==='IN_REVIEW'){const s=S.job.transcript.segments.find(s=>s.id===(text||speaker));if(s){s[text?'text':'speaker']=e.target.value;markDirty();}}
+  if(e.target.matches('[data-preview-field],[data-preview-table]'))previewChanged();
+});
+document.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&$('page-history').classList.contains('active')){e.preventDefault();$('jobSearch').focus();$('jobSearch').select();}
+});
+// Gunakan listener saja agar handler inline tidak mengirim login dua kali.
+if($('loginForm'))$('loginForm').onsubmit=null;
+if($('loginSubmit'))$('loginSubmit').onclick=null;
+bind('loginForm','submit',login);bind('loginSubmit','click',login);
+$('loginEmail')?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();$('loginPassword')?.focus();}});
+$('loginPassword')?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();login(e);}});
+bind('toggleLoginPassword','click',()=>togglePassword('loginPassword','toggleLoginPassword'));bind('loginThemeButton','click',toggleTheme);
+bind('themeButton','click',toggleTheme);bind('mobileThemeButton','click',toggleTheme);
+bind('toggleUserPassword','click',()=>togglePassword('userPassword','toggleUserPassword'));bind('generateUserPassword','click',generateRandomPassword);bind('resetUserForm','click',resetUserForm);
+bind('logoutButton','click',logout);bind('topLogoutButton','click',logout);
+bind('dropzone','click',()=>$('fileInput').click());bind('dropzone','keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('fileInput').click();}});
+['dragenter','dragover'].forEach(type=>bind('dropzone',type,e=>{e.preventDefault();$('dropzone').classList.add('drag');}));
+['dragleave','drop'].forEach(type=>bind('dropzone',type,e=>{e.preventDefault();$('dropzone').classList.remove('drag');if(type==='drop'){if(e.dataTransfer.files.length!==1)throw new Error('Pilih satu file per job.');return selectMedia(e.dataTransfer.files[0]);}}));
+bind('fileInput','change',async e=>{if(e.target.files[0])await selectMedia(e.target.files[0]);});
+bind('driveImport','click',useDrive);bind('drivePicker','click',openPicker);bind('enableMic','click',enableMicrophone);bind('microphone','change',enableMicrophone);
+bind('startRecord','click',startRecording);bind('pauseRecord','click',pauseRecording);bind('stopRecord','click',stopRecording);
+bind('clearMedia','click',async()=>{if(U.running)throw new Error('Upload masih berjalan.');if(S.media?.recordingId&&!await confirmAction('Ganti media pilihan? Salinan lokal tetap tersedia sampai dihapus atau berhasil diunggah.'))return;S.media=null;S.drive=null;U.jobId=null;show('selectedMedia',false);$('inputPlayer').removeAttribute('src');$('fileInput').value='';});
+function downloadBlob(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+bind('downloadRecording','click',()=>{if(S.media)downloadBlob(S.media.file,S.media.file.name);});
+bind('submitMedia','click',submitMedia);bind('pauseUpload','click',()=>{U.paused=!U.paused;$('pauseUpload').textContent=U.paused?'Lanjutkan upload':'Jeda upload';});
+bind('cancelUpload','click',async()=>{if(await confirmAction('Batalkan input media? Data job yang sudah tersimpan tetap tersedia di riwayat.')){U.canceled=true;U.controller?.abort();if(U.jobId)await call('cancelJob',{id:U.jobId});U.jobId=null;}});
+bind('jobSearch','input',renderHistory);bind('jobFilter','change',renderHistory);bind('historySort','change',renderHistory);bind('refreshHistory','click',async()=>{const icon=$('refreshHistory')?.querySelector('.material-symbols-outlined');icon?.classList.add('is-spinning');try{await refresh();}finally{icon?.classList.remove('is-spinning');}});
+bind('transcriptSearch','input',()=>{S.segmentPage=0;renderSegments();});bind('prevSegments','click',()=>{S.segmentPage--;renderSegments();});bind('nextSegments','click',()=>{S.segmentPage++;renderSegments();});
+bind('saveTranscript','click',flushReview);bind('approveReview','click',approveReview);bind('loadAudio','click',()=>loadAudio(Number($('partPlayerSelect').value)));
+bind('playbackRate','click',()=>{const rates=[1,1.25,1.5,2],p=$('reviewPlayer'),cur=rates.indexOf(Number(p.playbackRate)||1),next=rates[(cur+1)%rates.length];p.playbackRate=next;$('playbackRate').textContent=next.toFixed(next%1?2:1)+'x';});
+bind('replaceAll','click',async()=>{const find=$('transcriptSearch').value;if(!find)throw new Error('Isi teks pencarian terlebih dahulu.');if(!await confirmAction('Ganti semua kemunculan teks pencarian di transkrip?'))return;S.job.transcript.segments.forEach(s=>{s.text=s.text.split(find).join($('replaceText').value);});markDirty();renderSegments();});
+bind('renameSpeaker','click',()=>{const names=[...new Set(S.job.transcript.segments.map(s=>s.speaker))],old=window.prompt('Nama pembicara yang diganti:\n'+names.join('\n'),names[0]);if(old===null)return;if(!names.includes(old))throw new Error('Nama pembicara tidak ditemukan.');const name=window.prompt('Nama pembicara baru:',old);if(!name?.trim())return;S.job.transcript.segments.forEach(s=>{if(s.speaker===old)s.speaker=name.trim().slice(0,100);});markDirty();renderSegments();});
+bind('nextIssue','click',()=>{const segs=S.job.transcript.segments,index=segs.findIndex((s,i)=>i>=((S.segmentPage+1)*40)&&s.text.includes('[tidak jelas]'));const fallback=segs.findIndex(s=>s.text.includes('[tidak jelas]')),target=index>=0?index:fallback;if(target<0){toast('Tidak ada penanda [tidak jelas].');return;}$('transcriptSearch').value='';S.segmentPage=Math.floor(target/40);renderSegments();document.querySelector(`[data-segment="${CSS.escape(segs[target].id)}"]`)?.scrollIntoView({block:'center'});});
+bind('exportTranscript','click',()=>downloadBlob(new Blob([S.job.transcript.segments.map(s=>`[${formatTime(s.start)}] ${s.speaker}\n${s.text}`).join('\n\n')],{type:'text/plain;charset=utf-8'}),S.job.title+'.txt'));
+bind('formatJob','click',async()=>{await call('formatJob',{id:S.job.id,templateId:$('templateSelect').value,style:$('writingStyle').value,detail:$('writingDetail').value});await openJob(S.job.id);});
+bind('savePreview','click',savePreview);bind('publishDocument','click',async()=>{const confirmed=$('publishConfirmed').checked;if(!confirmed)throw new Error('Konfirmasi pemeriksaan preview terlebih dahulu.');await savePreview();await call('publish',{id:S.job.id,previewVersion:S.job.previewVersion,confirmed});await openJob(S.job.id);});
+bind('closeDocument','click',()=>{$('documentDialog').close();$('documentFrame').src='about:blank';});
+bind('templateForm','submit',async e=>{e.preventDefault();const id=$('editTemplateId').value,t=S.templates.find(t=>t.id===id);let schema;if(t)schema=t.schema.map(f=>({...f,required:document.querySelector(`[data-required="${CSS.escape(f.key)}"]`).checked,instruction:document.querySelector(`[data-instruction="${CSS.escape(f.key)}"]`).value}));S.templates=await call('saveTemplate',{id,name:$('templateName').value,docId:$('templateDoc').value,visibility:$('templateVisibility').value,schema});S.editingTemplateId='';renderTemplates();toast('Template dianalisis dan disimpan.');});
+bind('templateSearch','input',renderTemplates);
+bind('btnNewTemplate','click',()=>{resetTemplateForm();$('templateForm').scrollIntoView({behavior:'smooth'});$('templateName').focus();});
+bind('resetTemplate','click',resetTemplateForm);
+bind('settingsForm','submit',async e=>{e.preventDefault();S.settings=await call('saveSettings',{model:$('modelName').value,retentionDays:Number($('retentionDays').value)});renderSettings();toast('Pengaturan tersimpan.');});
+bind('userSearch','input',renderSettings);
+bind('btnNewUser','click',()=>{resetUserForm();$('userForm').scrollIntoView({behavior:'smooth'});$('userEmail').focus();});
+bind('copyUserPassword','click',async()=>{const val=$('userPassword').value;if(!val)throw new Error('Belum ada password untuk disalin.');if(!navigator.clipboard?.writeText)throw new Error('Clipboard tidak tersedia pada browser ini.');await navigator.clipboard.writeText(val);toast('Password disalin ke clipboard.');});
+bind('userForm','submit',async e=>{e.preventDefault();const pass=$('userPassword').value;if(pass&&pass.length<8)throw new Error('Password minimal 8 karakter.');const res=await call('saveUser',{email:$('userEmail').value.trim(),role:$('userRole').value,active:$('userActive').checked,password:pass});S.users=res.users;if(res.token)setToken(res.token);resetUserForm();renderSettings();toast('Akses dan password pengguna tersimpan.');});
+window.addEventListener('beforeunload',e=>{if(protectedWork()){e.preventDefault();e.returnValue='';}});
+window.addEventListener('online',()=>{$('networkDot').classList.remove('offline');$('networkText').textContent='Terhubung';});
+window.addEventListener('offline',()=>{$('networkDot').classList.add('offline');$('networkText').textContent='Tanpa internet';toast('Koneksi terputus. Rekaman aktif tetap bergantung pada perangkat; upload menunggu koneksi.',true);});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&R.recorder?.state==='recording')$('recordHint').textContent='Halaman tersembunyi. Sistem operasi dapat menghentikan rekaman.';});
+try{document.documentElement.dataset.theme=localStorage.getItem('notulenai-theme')||'light';}catch(e){}
+syncThemeIcons();
+window.addEventListener('error',ev=>{const el=$('loginError');if(el&&!$('loginScreen')?.classList.contains('hidden')){el.textContent='Terjadi kesalahan skrip: '+(ev.message||'Gagal memuat halaman.');show('loginError');}});
+bootstrap();
+</script>

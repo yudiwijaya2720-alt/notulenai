@@ -1,0 +1,15 @@
+{
+  "name": "notulenai-gas",
+  "version": "1.2.0",
+  "private": true,
+  "description": "NotulenAI — Apps Script dan SPA berdasarkan PRD v1.2",
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "test": "node --test tests/*.test.cjs",
+    "check": "node scripts/check.cjs"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "6.0.0",
+    "jsdom": "26.0.0"
+  }
+}

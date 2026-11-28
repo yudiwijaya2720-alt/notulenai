@@ -1,0 +1,38 @@
+'use strict';
+/* Hanya aset publik di browser; rahasia dan URL backend disimpan di server. */
+window.NotulenAPI={
+  metrics:[],
+  async request(action,input){
+    if(navigator.onLine===false)throw new Error('Tidak ada koneksi internet. Sambungkan kembali lalu coba lagi.');
+    const reads=new Set(['bootstrap','listJobs','getJob','getRawSegment','getMedia','uploadOffset']);
+    const retryable=reads.has(action), started=performance.now();
+    const payload={action,input:{...input}};
+    if(action==='login')payload.input._bootstrap=true;
+    for(let attempt=0;attempt<(retryable?3:1);attempt++){
+      const controller=new AbortController();
+      const timer=setTimeout(()=>controller.abort(),retryable?30000:120000);
+      try{
+        const response=await fetch('/api/gas',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify(payload),signal:controller.signal,cache:'no-store',credentials:'omit'
+        });
+        if(!response.ok){
+          const err=new Error(response.status===504?'Server belum merespons. Coba lagi beberapa saat.':'Layanan belum tersedia ('+response.status+'). Coba lagi.');
+          err.retryable=response.status===429||response.status>=500;throw err;
+        }
+        let result;
+        try{result=await response.json();}catch(_){throw new Error('Respons layanan tidak valid. Hubungi administrator.');}
+        if(typeof result?.success!=='boolean')throw new Error('Respons layanan tidak valid. Hubungi administrator.');
+        this.metrics.push({action,totalMs:Math.round(performance.now()-started),serverMs:Number(result.ms)||0,attempts:attempt+1});
+        if(this.metrics.length>30)this.metrics.shift();
+        return result;
+      }catch(err){
+        if(retryable&&attempt<2&&(err.retryable||err.name==='AbortError'||err instanceof TypeError)){
+          await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)));continue;
+        }
+        if(err.name==='AbortError')throw new Error('Waktu tunggu habis. Periksa status pekerjaan sebelum mengulang tindakan.');
+        throw err;
+      }finally{clearTimeout(timer);}
+    }
+  }
+};

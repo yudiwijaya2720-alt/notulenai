@@ -1,0 +1,972 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
+  <?!= include('Stylesheet'); ?>
+</head>
+<body>
+<section id="loginScreen" class="login-screen" aria-labelledby="loginTitle">
+  <div class="login-shell">
+    <div class="login-brand-panel">
+      <div class="login-grid-bg" aria-hidden="true"></div>
+      <div class="login-brand-content">
+        <div class="login-hero-top">
+          <div class="brand-lockup">
+            <span class="brand-icon-box" aria-hidden="true"><span class="material-symbols-outlined">graphic_eq</span></span>
+            <span class="brand-name-wrap">
+              <strong>NotulenAI</strong>
+              <small>RUANG KERJA NOTULEN</small>
+            </span>
+          </div>
+          <button id="loginThemeButton" type="button" class="login-theme-btn" aria-label="Ubah tema">
+            <span class="material-symbols-outlined theme-icon" aria-hidden="true">dark_mode</span>
+          </button>
+        </div>
+        <h1 id="loginTitle" class="login-tagline">Dari percakapan menjadi keputusan</h1>
+        <div class="login-points">
+          <div class="login-point">
+            <span class="material-symbols-outlined ms-fill login-point-icon" aria-hidden="true">check_circle</span>
+            <div>
+              <strong>Rekam atau upload media</strong>
+              <p>Dukungan mikrofon browser berproteksi lokal IndexedDB serta upload audio/video hingga 2 GB.</p>
+            </div>
+          </div>
+          <div class="login-point">
+            <span class="material-symbols-outlined ms-fill login-point-icon" aria-hidden="true">verified_user</span>
+            <div>
+              <strong>Review transkrip wajib</strong>
+              <p>Koreksi segmen dan pembicara oleh manusia sebelum AI menyusun draf notulen resmi.</p>
+            </div>
+          </div>
+          <div class="login-point">
+            <span class="material-symbols-outlined ms-fill login-point-icon" aria-hidden="true">description</span>
+            <div>
+              <strong>Terbitkan Docs, PDF &amp; DOCX</strong>
+              <p>Pengisian template Google Docs resmi ber-placeholder terverifikasi bukti waktu rapat.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="login-brand-footer">Platform Tata Kelola Dokumen Rapat Internal</p>
+    </div>
+
+    <div class="login-form-panel">
+      <div class="login-form-inner">
+        <div class="login-form-head">
+          <h2>Masuk ke Akun Anda</h2>
+          <p>Gunakan kredensial resmi terdaftar untuk mengakses ruang kerja notulen.</p>
+        </div>
+        <form id="loginForm" novalidate action="javascript:void(0)" onsubmit="login(event); return false;">
+          <div id="loginError" class="alert alert-danger hidden" role="alert"></div>
+          <label class="field-label mt-0" for="loginEmail">Email</label>
+          <div class="input-icon-wrap">
+            <span class="material-symbols-outlined input-icon" aria-hidden="true">mail</span>
+            <input id="loginEmail" name="email" type="email" class="form-control" autocomplete="username" spellcheck="false" enterkeyhint="next" placeholder="nama@organisasi.id" required>
+          </div>
+          <label class="field-label" for="loginPassword">Password</label>
+          <div class="input-icon-wrap">
+            <span class="material-symbols-outlined input-icon" aria-hidden="true">lock</span>
+            <input id="loginPassword" name="password" type="password" class="form-control has-suffix" autocomplete="current-password" enterkeyhint="done" placeholder="Masukkan password" required>
+            <button id="toggleLoginPassword" type="button" class="input-suffix-btn" aria-label="Tampilkan password" aria-pressed="false">Lihat</button>
+          </div>
+          <div class="login-security-note">
+            <span class="material-symbols-outlined" aria-hidden="true">shield_lock</span>
+            <span>Sesi aman HMAC-SHA256 berlaku 12 jam. Penguncian otomatis setelah 5 kali kegagalan.</span>
+          </div>
+          <button id="loginSubmit" type="button" class="btn btn-primary w-100 mt-3" onclick="login(event)">
+            <span id="loginSubmitLabel">Masuk</span>
+            <span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
+          </button>
+        </form>
+      </div>
+      <p class="login-footnote">Belum punya akses? Hubungi Admin Sistem Anda.</p>
+    </div>
+  </div>
+</section>
+
+<div id="appLayout" class="layout hidden">
+  <aside class="sidebar" aria-label="Navigasi samping">
+    <div class="sidebar-top">
+      <a class="brand" href="#home" data-nav="home" aria-label="NotulenAI beranda">
+        <span class="brand-mark" aria-hidden="true"><span class="material-symbols-outlined">graphic_eq</span></span>
+        <span>Notulen<span class="brand-ai">AI</span><small>RUANG KERJA NOTULEN</small></span>
+      </a>
+      <button class="btn btn-primary new-button w-100" data-nav="new" type="button">
+        <span class="material-symbols-outlined" aria-hidden="true">add</span>
+        <span>Transkripsi baru</span>
+      </button>
+      <div class="sidebar-section-label">MENU UTAMA</div>
+      <nav aria-label="Menu utama">
+        <button class="nav-item active" data-nav="home" type="button">
+          <span class="material-symbols-outlined nav-icon" aria-hidden="true">dashboard</span>
+          <span>Ringkasan</span>
+        </button>
+        <button class="nav-item" data-nav="history" type="button">
+          <span class="material-symbols-outlined nav-icon" aria-hidden="true">history</span>
+          <span>Riwayat transkripsi</span>
+        </button>
+        <button class="nav-item" data-nav="templates" type="button">
+          <span class="material-symbols-outlined nav-icon" aria-hidden="true">description</span>
+          <span>Template notulen</span>
+        </button>
+        <button id="navSettings" class="nav-item hidden" data-nav="settings" type="button">
+          <span class="material-symbols-outlined nav-icon" aria-hidden="true">tune</span>
+          <span>Pengaturan</span>
+          <span class="nav-admin-tag">ADMIN</span>
+        </button>
+      </nav>
+    </div>
+    <div class="sidebar-note">
+      <span class="small-label">ALUR KERJA</span>
+      <p>Rekam atau upload.<br>Review transkrip wajib.<br>Terbitkan notulen.</p>
+      <span class="soft-badge">Dengan review manusia</span>
+    </div>
+    <div class="sidebar-bottom">
+      <button id="themeButton" type="button" class="sidebar-utility-btn">
+        <span class="material-symbols-outlined theme-icon" aria-hidden="true">dark_mode</span>
+        <span>Ubah tema</span>
+      </button>
+      <button id="logoutButton" type="button" class="sidebar-utility-btn danger">
+        <span class="material-symbols-outlined" aria-hidden="true">logout</span>
+        <span>Keluar</span>
+      </button>
+      <p id="account" class="account">Menghubungkan akun…</p>
+    </div>
+  </aside>
+
+  <div class="main-wrap">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="mobile-brand" aria-hidden="true">
+          <span class="mobile-brand-icon"><span class="material-symbols-outlined">graphic_eq</span></span>
+          <strong>NotulenAI</strong>
+        </div>
+        <div class="topbar-title-group">
+          <h1 id="pageTitle">Ringkasan</h1>
+          <div class="topbar-sub">
+            <span class="material-symbols-outlined" aria-hidden="true">calendar_today</span>
+            <span id="topDate">Memuat tanggal…</span>
+          </div>
+        </div>
+      </div>
+      <div class="connection">
+        <span class="net-status" role="status">
+          <span id="networkDot" class="dot"></span>
+          <span id="networkText">Terhubung</span>
+        </span>
+        <button id="mobileThemeButton" type="button" class="icon-btn mobile-only-btn" aria-label="Ubah tema">
+          <span class="material-symbols-outlined theme-icon" aria-hidden="true">dark_mode</span>
+        </button>
+        <div class="top-profile" aria-label="Profil pengguna aktif">
+          <span class="avatar" id="avatar">N</span>
+          <div class="top-profile-meta">
+            <div class="top-user-line">
+              <strong id="topUserEmail" class="top-user-email">Memuat akun…</strong>
+              <span id="topUserRole" class="top-user-role">—</span>
+            </div>
+          </div>
+        </div>
+        <button id="topLogoutButton" type="button" class="btn btn-outline-secondary top-logout-btn" aria-label="Logout">
+          <span class="material-symbols-outlined" aria-hidden="true">logout</span>
+          <span class="top-logout-label">Logout</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="main">
+      <div id="bootError" class="alert alert-danger hidden" role="alert"></div>
+
+      <section id="page-home" class="page active">
+        <div class="home-header">
+          <div>
+            <span class="eyebrow">DARI PERCAKAPAN MENJADI KEPUTUSAN</span>
+            <h2 id="greetingTitle">Ringkasan ruang kerja</h2>
+            <p id="greetingSubtitle" class="muted mb-0">Memuat ringkasan pekerjaan notulen Anda…</p>
+          </div>
+          <div class="audit-pill">
+            <span class="material-symbols-outlined" aria-hidden="true">verified_user</span>
+            <span>Review Wajib Aktif</span>
+          </div>
+        </div>
+
+        <div id="urgentBanner" class="urgent-strip">
+          <div class="urgent-strip-bar" aria-hidden="true"></div>
+          <div class="urgent-strip-body">
+            <div class="urgent-strip-icon" aria-hidden="true">
+              <span class="material-symbols-outlined">mic</span>
+            </div>
+            <div>
+              <span class="soft-badge">MULAI CEPAT</span>
+              <p class="mb-0 mt-1">Rekam rapat langsung dari perangkat atau unggah audio/video untuk memulai transkripsi.</p>
+            </div>
+          </div>
+          <button class="btn btn-primary" data-nav="new" type="button">
+            <span>Mulai transkripsi</span>
+            <span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
+          </button>
+        </div>
+
+        <div class="stats" id="stats">
+          <div class="stat"><small>Total transkripsi</small><strong>—</strong></div>
+          <div class="stat"><small>Perlu review</small><strong>—</strong></div>
+          <div class="stat"><small>Notulen selesai</small><strong>—</strong></div>
+          <div class="stat"><small>Durasi media</small><strong>—</strong></div>
+        </div>
+
+        <div class="dashboard-grid">
+          <div class="card-panel">
+            <div class="panel-heading">
+              <div>
+                <h3>Aktivitas terbaru</h3>
+                <p class="panel-sub">Sesi rapat dan transkripsi terkini milik Anda</p>
+              </div>
+              <button class="text-button" data-nav="history" type="button">
+                <span>Lihat semua</span>
+                <span class="material-symbols-outlined" aria-hidden="true">north_east</span>
+              </button>
+            </div>
+            <div id="recentJobs" class="job-list"><p class="muted">Memuat riwayat…</p></div>
+          </div>
+
+          <div class="dashboard-side">
+            <div class="card-panel">
+              <div class="panel-heading">
+                <div>
+                  <h3>Status pekerjaan</h3>
+                  <p class="panel-sub">Distribusi status transkripsi</p>
+                </div>
+              </div>
+              <div class="chart-box">
+                <canvas id="statusChart" aria-label="Distribusi status pekerjaan" role="img"></canvas>
+                <div class="chart-center" aria-hidden="true">
+                  <strong id="chartCenterTotal">0</strong>
+                  <small>TOTAL JOB</small>
+                </div>
+              </div>
+              <p class="muted mb-0" id="insight">Data akan tampil setelah terhubung.</p>
+            </div>
+
+            <div class="card-panel ai-status-card">
+              <div class="panel-heading mb-2">
+                <div class="d-flex align-items-center gap-2">
+                  <span class="material-symbols-outlined text-accent" aria-hidden="true">memory</span>
+                  <h3>Konfigurasi &amp; retensi</h3>
+                </div>
+              </div>
+              <div id="aiStatusCard" class="ai-status-list">
+                <p class="muted mb-0">Memuat konfigurasi layanan…</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-new" class="page">
+        <div class="section-intro">
+          <span class="eyebrow">LANGKAH 01 / SUMBER MEDIA</span>
+          <h2>Transkripsi Baru</h2>
+          <p>Pilih file audio/video yang sudah ada atau rekam suara langsung dari mikrofon perangkat Anda.</p>
+        </div>
+
+        <div class="source-tabs" role="group" aria-label="Pilihan sumber media">
+          <button class="source-tab selected" data-source="UPLOAD" type="button">
+            <span class="source-icon" aria-hidden="true"><span class="material-symbols-outlined">upload_file</span></span>
+            <span class="source-text">
+              <strong>Upload File Audio/Video</strong>
+              <small>Dari perangkat atau tautan Google Drive</small>
+            </span>
+            <span class="radio-dot"></span>
+          </button>
+          <button class="source-tab" data-source="RECORDING" type="button">
+            <span class="source-icon" aria-hidden="true"><span class="material-symbols-outlined">mic</span></span>
+            <span class="source-text">
+              <strong>Rekam Langsung dari Perangkat</strong>
+              <small>Gunakan mikrofon browser dengan proteksi lokal</small>
+            </span>
+            <span class="radio-dot"></span>
+          </button>
+        </div>
+
+        <div class="input-grid">
+          <div class="input-primary-col">
+            <div id="uploadPanel" class="card-panel">
+              <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Pilih atau lepaskan file audio atau video">
+                <span class="upload-symbol" aria-hidden="true"><span class="material-symbols-outlined">cloud_upload</span></span>
+                <h3>Letakkan file Anda di sini</h3>
+                <p>Audio maupun video. Pilih satu rekaman per job (maks. 2 GB / 180 menit).</p>
+                <span class="btn btn-outline-primary">Pilih file perangkat</span>
+                <small>MP3, WAV, M4A, MP4, WEBM, MOV, MKV, dan format lain yang dapat didekode</small>
+              </div>
+              <input id="fileInput" type="file" hidden accept="audio/*,video/*,.mkv,.avi,.wmv,.wma,.amr,.m4a,.flac,.aac,.opus,.mts,.m2ts,.ts,.vob,.mxf,.rm,.rmvb,.caf,.ac3,.mka,.aiff,.3gp,.flv">
+              <div class="divider"><span>atau dari Google Drive</span></div>
+              <div class="d-flex gap-2 flex-wrap flex-sm-nowrap">
+                <input id="driveLink" class="form-control" aria-label="Tautan file Google Drive" placeholder="Tempel tautan file Google Drive">
+                <button id="driveImport" class="btn btn-outline-secondary" type="button">Gunakan</button>
+                <button id="drivePicker" class="btn btn-outline-secondary hidden" type="button" title="Pilih file melalui Google Picker">Pilih</button>
+              </div>
+              <p class="help">Import langsung: maksimal 10 menit / 24 MB. File harus dibagikan ke akun operasional. Media panjang dipilih melalui upload untuk dipecah otomatis.</p>
+            </div>
+
+            <div id="recordPanel" class="card-panel hidden">
+              <div class="panel-heading">
+                <div class="d-flex align-items-center gap-2">
+                  <span class="material-symbols-outlined text-accent" aria-hidden="true">mic</span>
+                  <h3>Perekam Suara Mikrofon</h3>
+                </div>
+                <span id="recordState" class="status-chip" role="status" aria-live="polite">Belum aktif</span>
+              </div>
+              <div class="notice">
+                <span class="material-symbols-outlined" aria-hidden="true">info</span>
+                <span>Tetap buka halaman dan hindari mengunci layar. Rekaman menangkap mikrofon perangkat, bukan audio sistem rapat daring.</span>
+              </div>
+              <label class="field-label mt-0" for="microphone">Perangkat Input Mikrofon</label>
+              <div class="d-flex gap-2 flex-wrap flex-sm-nowrap">
+                <select id="microphone" class="form-select" disabled><option>Mikrofon perangkat</option></select>
+                <button id="enableMic" class="btn btn-outline-primary" type="button">
+                  <span class="material-symbols-outlined" aria-hidden="true">settings_voice</span>
+                  <span>Aktifkan mikrofon</span>
+                </button>
+              </div>
+              <div class="level-wrap">
+                <div class="level-header">
+                  <span>Level Input Suara</span>
+                  <small id="recordHint">Aktifkan mikrofon untuk memeriksa suara.</small>
+                </div>
+                <div class="level-track" role="meter" aria-label="Level suara" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="levelMeter">
+                  <div id="levelBar"></div>
+                </div>
+              </div>
+              <div class="record-stage">
+                <div class="mic-emblem" id="micEmblem" aria-hidden="true">
+                  <span class="material-symbols-outlined">graphic_eq</span>
+                </div>
+                <span class="record-stage-label">DURASI SESI AKTIF</span>
+                <div id="recordTimer" class="record-timer" aria-label="Durasi rekaman aktif">00:00:00</div>
+              </div>
+              <div class="record-controls">
+                <button id="startRecord" class="btn btn-primary" type="button" disabled>
+                  <span class="material-symbols-outlined ms-fill" aria-hidden="true">fiber_manual_record</span>
+                  <span>Mulai rekam</span>
+                </button>
+                <button id="pauseRecord" class="btn btn-outline-secondary" type="button" disabled>Jeda</button>
+                <button id="stopRecord" class="btn btn-outline-danger" type="button" disabled>
+                  <span class="material-symbols-outlined ms-fill" aria-hidden="true">stop</span>
+                  <span>Hentikan</span>
+                </button>
+              </div>
+              <div class="local-save-box">
+                <span class="material-symbols-outlined" aria-hidden="true">lock</span>
+                <p id="localSaveState" class="help m-0" role="status">Perlindungan lokal belum aktif.</p>
+              </div>
+            </div>
+
+            <div id="selectedMedia" class="card-panel hidden">
+              <div class="panel-heading">
+                <h3 id="mediaName">Media terpilih</h3>
+                <button id="clearMedia" class="text-button" type="button">Ganti</button>
+              </div>
+              <p id="mediaDetails" class="muted"></p>
+              <audio id="inputPlayer" controls class="w-100"></audio>
+              <div class="d-flex gap-2 mt-3 flex-wrap align-items-center">
+                <button id="downloadRecording" class="btn btn-outline-secondary hidden" type="button">
+                  <span class="material-symbols-outlined" aria-hidden="true">download</span>
+                  <span>Unduh rekaman</span>
+                </button>
+                <span id="recoveredLabel" class="soft-badge hidden">Hasil pemulihan, periksa kelengkapannya</span>
+              </div>
+            </div>
+
+            <div id="recoveryPanel" class="card-panel hidden">
+              <h3>Rekaman lokal ditemukan</h3>
+              <p class="muted">Bagian yang tersimpan mungkin belum mencakup seluruh sesi. Putar hasilnya sebelum digunakan.</p>
+              <div id="recoveries"></div>
+            </div>
+
+            <div id="uploadProgressPanel" class="card-panel hidden">
+              <div class="panel-heading">
+                <h3 id="uploadStage">Menyiapkan media</h3>
+                <span id="uploadPercent">0%</span>
+              </div>
+              <progress id="uploadProgress" max="100" value="0" class="w-100"></progress>
+              <p id="uploadDescription" class="help" role="status" aria-live="polite"></p>
+              <div class="d-flex gap-2 mt-3 flex-wrap">
+                <button id="pauseUpload" class="btn btn-outline-secondary" type="button">Jeda upload</button>
+                <button id="cancelUpload" class="btn btn-outline-danger" type="button">Batalkan</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card-panel metadata-panel">
+            <div class="panel-heading mb-2">
+              <div class="d-flex align-items-center gap-2">
+                <span class="material-symbols-outlined text-accent" aria-hidden="true">assignment</span>
+                <div>
+                  <span class="eyebrow d-block">INFORMASI RAPAT</span>
+                  <h3 class="mb-0">Metadata &amp; Konteks Rapat</h3>
+                </div>
+              </div>
+            </div>
+            <label for="meetingTitle" class="field-label">Judul rapat <span class="required">*</span></label>
+            <input id="meetingTitle" maxlength="160" class="form-control" placeholder="Contoh: Rapat koordinasi mingguan">
+            <div class="form-row">
+              <div>
+                <label for="meetingDate" class="field-label">Tanggal rapat</label>
+                <input id="meetingDate" type="date" class="form-control">
+              </div>
+              <div>
+                <label for="language" class="field-label">Bahasa</label>
+                <select id="language" class="form-select">
+                  <option>Indonesia</option>
+                  <option>Inggris</option>
+                  <option>Campuran Indonesia–Inggris</option>
+                  <option>Bahasa daerah / lainnya</option>
+                </select>
+              </div>
+            </div>
+            <label for="participants" class="field-label">Nama peserta <span class="optional">Opsional</span></label>
+            <textarea id="participants" class="form-control" rows="2" maxlength="4000" placeholder="Membantu ejaan nama; bukan bukti kehadiran"></textarea>
+            <label for="glossary" class="field-label">Istilah khusus <span class="optional">Opsional</span></label>
+            <textarea id="glossary" class="form-control" rows="2" maxlength="4000" placeholder="Nama proyek, singkatan, istilah teknis…"></textarea>
+            <label class="consent">
+              <input id="consent" type="checkbox">
+              <span>Saya memiliki hak dan persetujuan yang diperlukan untuk merekam/memproses media ini, serta memahami audio dikirim ke layanan AI yang dikonfigurasi organisasi.</span>
+            </label>
+            <div class="submit-sticky-mobile">
+              <button id="submitMedia" class="btn btn-primary w-100" type="button">
+                <span class="material-symbols-outlined" aria-hidden="true">cloud_upload</span>
+                <span>Upload &amp; mulai transkripsi</span>
+              </button>
+              <p class="help text-center mb-0">Anda akan memeriksa transkrip terlebih dahulu sebelum membuat notulen.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-history" class="page">
+        <div class="page-head-row">
+          <div class="section-intro m-0">
+            <span class="eyebrow">REPOSITORI ARSIP &amp; TATA KELOLA</span>
+            <h2>Riwayat Transkripsi &amp; Repositori Notulen</h2>
+            <p>Kelola seluruh arsip rekaman, status verifikasi transkrip, dan berkas notulen resmi organisasi.</p>
+          </div>
+          <div class="page-head-actions">
+            <button class="btn btn-primary" type="button" data-nav="new">
+              <span class="material-symbols-outlined" aria-hidden="true">add</span>
+              <span>Transkripsi baru</span>
+            </button>
+            <button id="refreshHistory" class="btn btn-outline-secondary history-refresh-btn" type="button" aria-label="Muat ulang">
+              <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+              <span class="refresh-label">Muat ulang</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="historyStats" class="history-stats"></div>
+
+        <div class="card-panel history-toolbar mb-3">
+          <div class="history-search-row">
+            <div class="search-input-wrap">
+              <span class="material-symbols-outlined search-prefix-icon" aria-hidden="true">search</span>
+              <input id="jobSearch" class="form-control has-prefix has-kbd" placeholder="Cari judul rapat…" aria-label="Cari riwayat">
+              <kbd class="kbd-hint" aria-hidden="true">Ctrl+K</kbd>
+            </div>
+            <select id="jobFilter" class="form-select" aria-label="Filter status">
+              <option value="">Semua status</option>
+              <option value="IN_REVIEW">Perlu review</option>
+              <option value="COMPLETED">Selesai</option>
+              <option value="NEEDS_ATTENTION">Perlu tindakan</option>
+              <option value="QUEUED">Antrean</option>
+              <option value="UPLOADING">Upload tertunda</option>
+            </select>
+            <select id="historySort" class="form-select" aria-label="Urutan riwayat">
+              <option value="newest">Urutan: Terbaru</option>
+              <option value="oldest">Urutan: Terlama</option>
+              <option value="duration">Durasi terpanjang</option>
+              <option value="title">Judul (A–Z)</option>
+            </select>
+          </div>
+          <div id="historyFilterPills" class="filter-pills" role="tablist" aria-label="Filter cepat status"></div>
+        </div>
+
+        <div class="card-panel history-table-panel">
+          <div id="historyJobs" class="job-list"></div>
+        </div>
+
+        <div class="retention-info-banner mt-3">
+          <span class="material-symbols-outlined" aria-hidden="true">verified_user</span>
+          <div>
+            <strong>Kepatuhan Tata Kelola &amp; Retensi Data</strong>
+            <p id="historyRetentionNote" class="m-0">Seluruh media, transkrip, dan dokumen hasil tersimpan pada Google Drive aplikasi organisasi dan dikelola sesuai masa retensi yang ditetapkan Admin Sistem.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-job" class="page">
+        <div class="job-hero-card card-panel mb-3">
+          <div class="job-hero-top">
+            <button class="text-button" data-nav="history" type="button">
+              <span class="material-symbols-outlined" aria-hidden="true">arrow_back</span>
+              <span>Kembali ke riwayat</span>
+            </button>
+            <div id="jobPipeline" class="pipeline-steps" aria-label="Tahap alur notulen"></div>
+          </div>
+          <div class="job-hero-main">
+            <div id="jobHeader"></div>
+            <div id="jobActions" class="actionbar"></div>
+          </div>
+        </div>
+
+        <div id="jobProgress" class="card-panel hidden mb-3"></div>
+
+        <div id="reviewPanel" class="hidden">
+          <div class="review-toolbar card-panel">
+            <div class="player-row">
+              <label for="partPlayerSelect">Bagian audio</label>
+              <select id="partPlayerSelect" class="form-select"></select>
+              <button id="loadAudio" class="btn btn-outline-secondary" type="button">
+                <span class="material-symbols-outlined" aria-hidden="true">headphones</span>
+                <span>Muat audio</span>
+              </button>
+              <button id="playbackRate" class="btn btn-outline-secondary rate-btn" type="button" title="Kecepatan putar audio">1.0x</button>
+              <audio id="reviewPlayer" controls></audio>
+            </div>
+            <div class="filterbar mt-3 mb-3">
+              <input id="transcriptSearch" class="form-control" placeholder="Cari kata transkrip…" aria-label="Cari segmen">
+              <input id="replaceText" class="form-control" placeholder="Ganti dengan…" aria-label="Teks pengganti">
+              <button id="replaceAll" class="btn btn-outline-secondary" type="button">Ganti semua</button>
+              <button id="renameSpeaker" class="btn btn-outline-secondary" type="button">
+                <span class="material-symbols-outlined" aria-hidden="true">group</span>
+                <span>Nama pembicara</span>
+              </button>
+              <button id="nextIssue" class="btn btn-amber-soft" type="button">
+                <span class="material-symbols-outlined" aria-hidden="true">flag</span>
+                <span>Isu berikutnya</span>
+              </button>
+              <button id="exportTranscript" class="btn btn-outline-secondary" type="button">
+                <span class="material-symbols-outlined" aria-hidden="true">file_download</span>
+                <span>TXT</span>
+              </button>
+            </div>
+            <div class="panel-heading mb-0 flex-wrap">
+              <div class="save-status-pill">
+                <span class="material-symbols-outlined text-green" aria-hidden="true">cloud_done</span>
+                <span id="saveStatus" role="status">Tersimpan</span>
+              </div>
+              <div class="d-flex gap-2 flex-wrap">
+                <button id="saveTranscript" class="btn btn-outline-secondary" type="button">Simpan</button>
+                <button id="approveReview" class="btn btn-primary" type="button">
+                  <span class="material-symbols-outlined" aria-hidden="true">verified</span>
+                  <span>Selesai review</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="review-workspace-grid">
+            <div class="review-segments-col">
+              <div class="pagination-row pagination-top">
+                <button id="prevSegments" class="btn btn-outline-secondary" type="button">← Sebelumnya</button>
+                <span id="segmentPage"></span>
+                <button id="nextSegments" class="btn btn-outline-secondary" type="button">Berikutnya →</button>
+              </div>
+              <div id="segments" class="segments"></div>
+              <div id="reviewBottomBar" class="review-bottom-bar"></div>
+            </div>
+            <aside id="reviewSummary" class="review-summary-col" aria-label="Ringkasan validasi dan daftar pembicara"></aside>
+          </div>
+        </div>
+
+        <div id="formatPanel" class="card-panel hidden mt-3">
+          <span class="eyebrow">LANGKAH 03 / NOTULEN</span>
+          <h3>Susun sesuai template Anda</h3>
+          <div class="form-row">
+            <div>
+              <label for="templateSelect" class="field-label">Template</label>
+              <select id="templateSelect" class="form-select"></select>
+            </div>
+            <div>
+              <label for="writingStyle" class="field-label">Gaya penulisan</label>
+              <select id="writingStyle" class="form-select">
+                <option value="formal">Formal</option>
+                <option value="semi-formal">Semi-formal</option>
+              </select>
+            </div>
+            <div>
+              <label for="writingDetail" class="field-label">Detail</label>
+              <select id="writingDetail" class="form-select">
+                <option>standar</option>
+                <option>ringkas</option>
+                <option>rinci</option>
+              </select>
+            </div>
+          </div>
+          <button id="formatJob" class="btn btn-primary mt-3" type="button">
+            <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
+            <span>Rapikan jadi notulen</span>
+          </button>
+        </div>
+
+        <div id="previewPanel" class="preview-workspace-grid hidden mt-3">
+          <div class="preview-main-col card-panel">
+            <div class="panel-heading">
+              <div>
+                <span class="eyebrow">PERIKSA SEBELUM DITERBITKAN</span>
+                <h3>Pratinjau &amp; Verifikasi Draf Notulen</h3>
+              </div>
+              <button id="savePreview" class="btn btn-outline-secondary" type="button">
+                <span class="material-symbols-outlined" aria-hidden="true">save</span>
+                <span>Simpan perubahan</span>
+              </button>
+            </div>
+            <div class="ai-guardrail-banner">
+              <span class="material-symbols-outlined" aria-hidden="true">verified_user</span>
+              <div>
+                <strong>AI Guardrail &amp; Audit Trail (Non-Hallucination)</strong>
+                <p class="m-0">Setiap klausul merujuk segmen transkrip atau ditandai <code>⚠</code> bila tidak ditemukan. Anda dapat mengedit manual atau meregenerasi field tertentu sebelum menerbitkan dokumen resmi.</p>
+              </div>
+            </div>
+            <div id="previewFields"></div>
+          </div>
+          <aside class="preview-side-col">
+            <div id="previewSidebar" class="card-panel preview-audit-card"></div>
+            <div class="card-panel preview-publish-card">
+              <span class="eyebrow">DESTINASI &amp; FORMAT TERBIT</span>
+              <h4 class="mt-1 mb-2">Target Penerbitan Resmi</h4>
+              <div class="format-target-grid">
+                <div class="format-target-chip">
+                  <span class="material-symbols-outlined" aria-hidden="true">description</span>
+                  <strong>Google Docs</strong>
+                  <small>Draf Resmi</small>
+                </div>
+                <div class="format-target-chip">
+                  <span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span>
+                  <strong>PDF</strong>
+                  <small>Arsip Tetap</small>
+                </div>
+                <div class="format-target-chip">
+                  <span class="material-symbols-outlined" aria-hidden="true">article</span>
+                  <strong>DOCX</strong>
+                  <small>Salinan Word</small>
+                </div>
+              </div>
+              <label class="consent mt-3">
+                <input id="publishConfirmed" type="checkbox">
+                <span>Saya telah memeriksa isi, field wajib, dan semua penanda sumber. Perubahan manual adalah tanggung jawab saya.</span>
+              </label>
+              <button id="publishDocument" class="btn btn-primary w-100 mt-3" type="button">
+                <span>Terbitkan Dokumen Final</span>
+                <span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
+              </button>
+            </div>
+          </aside>
+        </div>
+
+        <div id="outputPanel" class="card-panel output-panel-card hidden mt-3"></div>
+      </section>
+
+      <section id="page-templates" class="page">
+        <div class="page-head-row">
+          <div class="section-intro m-0">
+            <span class="eyebrow">STANDAR DOKUMEN &amp; SKEMA</span>
+            <h2>Template Notulen &amp; Manajemen Skema</h2>
+            <p>Gunakan template Google Docs dengan placeholder <code>{{field}}</code> dan tabel berulang <code>{{grup.kolom}}</code> agar format notulen tetap konsisten.</p>
+          </div>
+          <div class="page-head-actions">
+            <button id="btnNewTemplate" class="btn btn-primary hidden" type="button">
+              <span class="material-symbols-outlined" aria-hidden="true">add</span>
+              <span>Daftarkan template baru</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="template-workspace-grid">
+          <div class="card-panel template-list-col">
+            <div class="panel-heading mb-2">
+              <h3 class="m-0">Daftar Template Dokumen</h3>
+              <span class="soft-badge">ORG + PRIVAT</span>
+            </div>
+            <div class="search-input-wrap mb-2">
+              <span class="material-symbols-outlined search-prefix-icon" aria-hidden="true">search</span>
+              <input id="templateSearch" class="form-control has-prefix" placeholder="Cari nama template atau field…" aria-label="Cari template">
+            </div>
+            <div id="templateFilterPills" class="filter-pills mb-3" role="tablist" aria-label="Filter visibilitas template"></div>
+            <div id="templateList"></div>
+          </div>
+
+          <form id="templateForm" class="card-panel template-editor-col hidden" action="javascript:void(0)" onsubmit="return false;">
+            <div class="panel-heading">
+              <div>
+                <span class="eyebrow">EDITOR SKEMA DOKUMEN</span>
+                <h3>Daftarkan / perbarui template</h3>
+              </div>
+              <span id="templateFormVersion" class="soft-badge">Template baru</span>
+            </div>
+            <input id="editTemplateId" type="hidden">
+            <div class="template-meta-grid">
+              <div>
+                <label for="templateName" class="field-label mt-0">Nama template</label>
+                <input id="templateName" class="form-control" required maxlength="120" placeholder="Misal: Notulen Rapat Koordinasi">
+              </div>
+              <div>
+                <label for="templateVisibility" class="field-label mt-0">Visibilitas</label>
+                <select id="templateVisibility" class="form-select">
+                  <option value="PRIVATE">Pribadi</option>
+                  <option value="ORG">Organisasi</option>
+                </select>
+              </div>
+            </div>
+            <label for="templateDoc" class="field-label">Tautan Google Docs</label>
+            <input id="templateDoc" class="form-control" required placeholder="https://docs.google.com/document/d/…">
+            <div class="template-syntax-box mt-3">
+              <span class="material-symbols-outlined" aria-hidden="true">info</span>
+              <div>
+                <strong>Sintaks placeholder didukung:</strong> Teks &amp; daftar: <code>{{judul_rapat}}</code>, <code>{{tanggal}}</code>, <code>{{ringkasan}}</code>. Baris tabel berulang: <code>{{tindak_lanjut.uraian}}</code>, <code>{{tindak_lanjut.pic}}</code>, <code>{{tindak_lanjut.tenggat}}</code>. Jangan taruh placeholder pada header/footer atau tabel bersarang.
+              </div>
+            </div>
+            <div id="schemaEditor" class="schema-editor-list"></div>
+            <div class="d-flex gap-2 mt-3 flex-wrap">
+              <button class="btn btn-primary" type="submit">
+                <span class="material-symbols-outlined" aria-hidden="true">fact_check</span>
+                <span>Analisis &amp; simpan template</span>
+              </button>
+              <button id="resetTemplate" class="btn btn-outline-secondary" type="button">Template baru</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card-panel tp-guide-panel mt-4">
+          <div class="panel-heading mb-3">
+            <div class="d-flex align-items-center gap-2">
+              <span class="material-symbols-outlined" aria-hidden="true">verified_user</span>
+              <strong>Pedoman Validasi Skema &amp; Penggantian Template (TP-01 s/d TP-05)</strong>
+            </div>
+            <span class="soft-badge">Deterministic Replace</span>
+          </div>
+          <div class="tp-rules-grid">
+            <div class="tp-rule-card">
+              <span class="tp-code">TP-01</span>
+              <strong>Maksimal 40 Placeholder</strong>
+              <p>Satu template dibatasi 40 token agar pemrosesan batch Google Docs API tetap cepat dan andal.</p>
+            </div>
+            <div class="tp-rule-card">
+              <span class="tp-code">TP-02</span>
+              <strong>Literal Replacement Aman</strong>
+              <p>Karakter khusus seperti simbol mata uang dan backslash disanitasi aman tanpa injeksi pola regex.</p>
+            </div>
+            <div class="tp-rule-card">
+              <span class="tp-code">TP-03</span>
+              <strong>Satu Induk Baris Dinamis</strong>
+              <p>Token <code>{{grup.kolom}}</code> harus berada dalam satu baris sampel tabel agar duplikasi baris rapi.</p>
+            </div>
+            <div class="tp-rule-card">
+              <span class="tp-code">TP-04 / TP-05</span>
+              <strong>Tanpa Nested Table &amp; Logic</strong>
+              <p>Placeholder di header/footer, tag logika, atau tabel bersarang ditolak demi keutuhan format.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-settings" class="page">
+        <div class="page-head-row">
+          <div class="section-intro m-0">
+            <span class="eyebrow">KONSOL ADMINISTRASI SISTEM</span>
+            <h2>Pengaturan Sistem &amp; Manajemen Pengguna</h2>
+            <p>Status instalasi, konfigurasi AI &amp; retensi berkas, serta pengelolaan akses akun pengguna.</p>
+          </div>
+        </div>
+
+        <div id="installationStatus" class="settings-kpi-grid"></div>
+
+        <div class="retention-info-banner mt-3">
+          <span class="material-symbols-outlined" aria-hidden="true">key</span>
+          <div>
+            <strong>Keamanan Kredensial Server</strong>
+            <p class="m-0">API key hanya diisi melalui Project Settings → Script Properties di editor Apps Script. Tidak pernah dikirim ke halaman ini.</p>
+          </div>
+        </div>
+
+        <div id="adminSettings" class="hidden mt-4">
+          <form id="settingsForm" class="settings-split-grid" action="javascript:void(0)" onsubmit="return false;">
+            <div class="card-panel settings-ai-col">
+              <div class="panel-heading mb-2">
+                <div>
+                  <span class="eyebrow">ORKESTRASI AI</span>
+                  <h3>Layanan AI &amp; Pemilihan Model</h3>
+                </div>
+                <span class="soft-badge">Failover Otomatis</span>
+              </div>
+              <div id="aiProviderOverview" class="provider-tier-list mb-3"></div>
+              <label class="field-label" for="modelName">Model Gemini Aktif</label>
+              <input id="modelName" class="form-control" required>
+              <p class="help">Menentukan model Gemini utama untuk transkripsi, penyusunan notulen, dan regenerasi field.</p>
+            </div>
+
+            <div class="card-panel settings-retention-col">
+              <div class="panel-heading mb-2">
+                <div>
+                  <span class="eyebrow">KEBIJAKAN RETENSI</span>
+                  <h3>Retensi &amp; Penyimpanan</h3>
+                </div>
+              </div>
+              <label class="field-label" for="retentionDays">Retensi data (hari)</label>
+              <input id="retentionDays" class="form-control" type="number" min="1" max="3650" required>
+              <p class="help">Setelah retensi berakhir, media, transkrip, dan dokumen final dalam aplikasi dijadwalkan untuk dihapus permanen.</p>
+              <div class="retention-facts-list">
+                <div class="retention-fact-item">
+                  <span class="material-symbols-outlined" aria-hidden="true">schedule</span>
+                  <span>Batas durasi pemrosesan: <strong>180 menit per job</strong></span>
+                </div>
+                <div class="retention-fact-item">
+                  <span class="material-symbols-outlined" aria-hidden="true">folder_managed</span>
+                  <span>Penyimpanan: <strong>Drive aplikasi organisasi, akses per pemilik job</strong></span>
+                </div>
+              </div>
+              <button class="btn btn-primary w-100 mt-3" type="submit">
+                <span class="material-symbols-outlined" aria-hidden="true">save</span>
+                <span>Simpan pengaturan</span>
+              </button>
+            </div>
+          </form>
+
+          <div class="users-split-grid mt-4">
+            <div class="card-panel users-list-col">
+              <div class="panel-heading">
+                <div>
+                  <span class="eyebrow">AKSES PENGGUNA</span>
+                  <h3>Daftar Pengguna &amp; Peran</h3>
+                </div>
+                <span class="soft-badge">Khusus Admin Sistem</span>
+              </div>
+              <p class="help mt-0 mb-3">Hanya Admin Sistem yang dapat membuat akun, mengganti password pengguna, dan mengatur hak akses.</p>
+              <div class="users-toolbar">
+                <div class="search-input-wrap">
+                  <span class="material-symbols-outlined search-prefix-icon" aria-hidden="true">search</span>
+                  <input id="userSearch" class="form-control has-prefix" placeholder="Cari email atau peran pengguna…" aria-label="Cari pengguna">
+                </div>
+                <button id="btnNewUser" type="button" class="btn btn-primary">
+                  <span class="material-symbols-outlined" aria-hidden="true">person_add</span>
+                  <span>Tambah akun</span>
+                </button>
+              </div>
+              <div id="userList" class="user-card-list mt-3"></div>
+            </div>
+
+            <form id="userForm" class="card-panel user-access-form" action="javascript:void(0)" onsubmit="return false;">
+              <div class="panel-heading mb-2">
+                <strong id="userFormTitle">Tambah pengguna baru</strong>
+                <button id="resetUserForm" type="button" class="text-button hidden">Batal / Baru</button>
+              </div>
+              <div class="user-access-stack">
+                <div>
+                  <label class="field-label mt-0" for="userEmail">Email pengguna</label>
+                  <input id="userEmail" type="email" class="form-control" autocomplete="off" spellcheck="false" placeholder="nama@organisasi.id" required>
+                </div>
+                <div>
+                  <label class="field-label" for="userRole">Hak akses / Peran</label>
+                  <select id="userRole" class="form-select">
+                    <option value="USER">Pengguna</option>
+                    <option value="TEMPLATE_ADMIN">Admin Template</option>
+                    <option value="ADMIN">Admin Sistem</option>
+                  </select>
+                </div>
+                <div>
+                  <div class="panel-heading mb-1">
+                    <label class="field-label m-0" for="userPassword">Password <span id="userPasswordMode" class="optional">Wajib untuk pengguna baru</span></label>
+                  </div>
+                  <div class="input-icon-wrap">
+                    <input id="userPassword" type="password" class="form-control has-suffix" autocomplete="new-password" minlength="8" maxlength="128" placeholder="Minimal 8 karakter">
+                    <button id="toggleUserPassword" type="button" class="input-suffix-btn" aria-label="Tampilkan password pengguna" aria-pressed="false">Lihat</button>
+                  </div>
+                  <div class="password-tools-row mt-2">
+                    <button id="generateUserPassword" type="button" class="btn btn-outline-secondary btn-sm">Acak password</button>
+                    <button id="copyUserPassword" type="button" class="btn btn-outline-secondary btn-sm">Salin password</button>
+                  </div>
+                  <p id="userPasswordHelp" class="help mt-1">Minimal 8 karakter. Wajib diisi saat membuat pengguna baru.</p>
+                </div>
+                <label class="consent m-0">
+                  <input id="userActive" type="checkbox" checked>
+                  <span>Akun aktif</span>
+                </label>
+                <div class="user-access-actions">
+                  <button id="saveUserButton" type="submit" class="btn btn-primary w-100">Simpan akses</button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          <div class="security-architecture-banner mt-4">
+            <span class="material-symbols-outlined" aria-hidden="true">security</span>
+            <div>
+              <strong>Arsitektur Keamanan Sandi &amp; Sesi</strong>
+              <p class="m-0">Hashing HMAC-SHA256 dengan salt unik per akun di Google Sheets (<code>User</code>), token sesi berlaku 12 jam, serta pencabutan akses otomatis saat akun dinonaktifkan atau sandi diganti.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>NotulenAI <span id="appVersion"></span></span>
+      <span>Setiap keputusan dimulai dari catatan yang akurat.</span>
+    </footer>
+  </div>
+
+  <nav class="mobile-nav" aria-label="Navigasi seluler">
+    <button class="mobile-nav-item active" data-nav="home" type="button">
+      <span class="material-symbols-outlined" aria-hidden="true">dashboard</span>
+      <span>Ringkasan</span>
+    </button>
+    <button class="mobile-nav-item" data-nav="new" type="button">
+      <span class="material-symbols-outlined" aria-hidden="true">mic</span>
+      <span>Transkripsi</span>
+    </button>
+    <button class="mobile-nav-item" data-nav="history" type="button">
+      <span class="material-symbols-outlined" aria-hidden="true">folder_open</span>
+      <span>Riwayat</span>
+    </button>
+    <button class="mobile-nav-item" data-nav="templates" type="button">
+      <span class="material-symbols-outlined" aria-hidden="true">description</span>
+      <span>Template</span>
+    </button>
+    <button id="mobileNavSettings" class="mobile-nav-item hidden" data-nav="settings" type="button">
+      <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+      <span>Pengaturan</span>
+    </button>
+  </nav>
+</div>
+
+<div id="busy" class="busy hidden" role="status">
+  <span class="spinner-border spinner-border-sm"></span>
+  <span>Menghubungkan ke server…</span>
+</div>
+<div id="toast" class="toast-message hidden" role="status" aria-live="polite"></div>
+<dialog id="confirmDialog">
+  <form method="dialog">
+    <h3 id="confirmTitle">Konfirmasi</h3>
+    <p id="confirmMessage"></p>
+    <div class="d-flex justify-content-end gap-2">
+      <button value="cancel" class="btn btn-outline-secondary">Batal</button>
+      <button value="ok" class="btn btn-primary">Lanjutkan</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="documentDialog" class="document-dialog">
+  <div class="panel-heading">
+    <h3>Pratinjau dokumen</h3>
+    <button id="closeDocument" class="btn btn-outline-secondary" type="button">Tutup</button>
+  </div>
+  <iframe id="documentFrame" title="Pratinjau dokumen Google"></iframe>
+  <a id="documentDownload" class="btn btn-primary mt-3" target="_blank" rel="noopener">Buka / unduh dokumen</a>
+</dialog>
+<?!= include('JavaScript'); ?>
+</body>
+</html>
