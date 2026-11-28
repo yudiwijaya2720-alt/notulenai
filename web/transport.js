@@ -17,7 +17,10 @@ window.NotulenAPI={
           body:JSON.stringify(payload),signal:controller.signal,cache:'no-store',credentials:'omit'
         });
         if(!response.ok){
-          const err=new Error(response.status===504?'Server belum merespons. Coba lagi beberapa saat.':'Layanan belum tersedia ('+response.status+'). Coba lagi.');
+          let detail;
+          try{detail=await response.json();}catch(_){}
+          const fallback=response.status===504?'Server belum merespons. Coba lagi beberapa saat.':'Layanan belum tersedia ('+response.status+'). Coba lagi.';
+          const err=new Error(detail?.success===false&&typeof detail.message==='string'?detail.message:fallback);
           err.retryable=response.status===429||response.status>=500;throw err;
         }
         let result;
@@ -31,6 +34,7 @@ window.NotulenAPI={
           await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)));continue;
         }
         if(err.name==='AbortError')throw new Error('Waktu tunggu habis. Periksa status pekerjaan sebelum mengulang tindakan.');
+        if(err instanceof TypeError)throw new Error('Tidak dapat menghubungi server aplikasi. Periksa koneksi internet lalu muat ulang halaman.');
         throw err;
       }finally{clearTimeout(timer);}
     }

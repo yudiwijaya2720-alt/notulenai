@@ -58,9 +58,17 @@ test('transport mengulang pembacaan yang gagal, tetapi tidak pernah mengulang ak
     let calls=0;const context={window:{},navigator:{onLine:true},performance:{now:()=>0},AbortController,TypeError,
       setTimeout:fn=>{queueMicrotask(fn);return 1;},clearTimeout:()=>{},fetch:async()=>{calls++;throw new TypeError('Network failed');}};
     vm.runInNewContext(fs.readFileSync('web/transport.js','utf8'),context);
-    await assert.rejects(context.window.NotulenAPI.request(action,{}),/Network failed/);
+    await assert.rejects(context.window.NotulenAPI.request(action,{}),/Tidak dapat menghubungi server/);
     assert.equal(calls,action==='listJobs'?3:1);
   }
+});
+test('login menampilkan pesan konfigurasi GAS_API_URL dari proxy tanpa mengulang permintaan',async()=>{
+  let calls=0;
+  const context={window:{},navigator:{onLine:true},performance:{now:()=>0},AbortController,TypeError,setTimeout,clearTimeout,
+    fetch:async()=>{calls++;return {ok:false,status:503,json:async()=>({success:false,message:'Administrator perlu mengisi GAS_API_URL di Vercel.'})};}};
+  vm.runInNewContext(fs.readFileSync('web/transport.js','utf8'),context);
+  await assert.rejects(context.window.NotulenAPI.request('login',{}),/GAS_API_URL/);
+  assert.equal(calls,1);
 });
 test('PWA hanya melayani cache aset sendiri; API, data eksternal, dan POST tidak di-cache',()=>{
   const listeners={};const context={URL,self:{location:{origin:'https://app.test'},addEventListener:(name,fn)=>listeners[name]=fn}};

@@ -9,7 +9,7 @@ module.exports=async function handler(req,res){
   if(req.method!=='POST'){
     res.setHeader('Allow','POST');return reply(405,'Metode tidak didukung.');
   }
-  const endpoint=process.env.GAS_API_URL||'';
+  const endpoint=(process.env.GAS_API_URL||'').trim();
   if(!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(endpoint))return reply(503,'Administrator perlu mengisi GAS_API_URL di Vercel.');
   // Browser hanya boleh memanggil proxy dari origin aplikasi yang sama.
   if(req.headers.origin){
