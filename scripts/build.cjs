@@ -20,7 +20,7 @@ html=html.replace("<?!= include('Stylesheet'); ?>",'<link rel="stylesheet" href=
   .replace(' onsubmit="login(event); return false;"','')
   .replace(' onclick="login(event)"','')
   .replace('<p class="login-footnote">','<p class="login-footnote"><button id="installApp" type="button" class="btn btn-outline-secondary hidden">Pasang di HP</button> <button id="dismissInstall" type="button" class="btn btn-outline-secondary hidden">Nanti saja</button></p>\n      <p id="installHint" class="login-footnote hidden"></p>\n      <p class="login-footnote">')
-  .replace('<div id="busy"','<div style="position:fixed;right:16px;bottom:84px;z-index:70"><button id="installAppWorkspace" type="button" class="btn btn-outline-secondary hidden">Pasang aplikasi</button> <button id="dismissInstallWorkspace" type="button" class="btn btn-outline-secondary hidden">Nanti saja</button></div>\n<div id="busy"');
+  .replace('<div id="busy"','<div style="position:fixed;right:16px;bottom:84px;z-index:70;display:flex;align-items:center;gap:4px;white-space:nowrap"><button id="installAppWorkspace" type="button" class="btn btn-outline-secondary hidden">Pasang aplikasi</button><button id="dismissInstallWorkspace" type="button" class="btn btn-outline-secondary hidden" aria-label="Tutup ajakan pasang aplikasi" title="Nanti saja" style="min-width:44px;min-height:44px;padding:8px;font-size:24px;line-height:1">&times;</button></div>\n<div id="busy"');
 if(html.includes('<?'))throw new Error('Template GAS belum seluruhnya diganti.');
 fs.writeFileSync(path.join(out,'index.html'),html);
 fs.writeFileSync(path.join(out,'app.js'),js);
