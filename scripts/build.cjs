@@ -19,8 +19,8 @@ html=html.replace("<?!= include('Stylesheet'); ?>",'<link rel="stylesheet" href=
   .replace('<base target="_top">','<title>NotulenAI</title>\n  <meta name="theme-color" content="#004ac6">\n  <meta name="apple-mobile-web-app-capable" content="yes">\n  <link rel="manifest" href="./manifest.webmanifest">\n  <link rel="apple-touch-icon" href="./icons/icon-192.png">')
   .replace(' onsubmit="login(event); return false;"','')
   .replace(' onclick="login(event)"','')
-  .replace('<p class="login-footnote">','<p class="login-footnote"><button id="installApp" type="button" class="btn btn-outline-secondary hidden">Pasang di HP</button></p>\n      <p id="installHint" class="login-footnote hidden"></p>\n      <p class="login-footnote">')
-  .replace('<div id="busy"','<button id="installAppWorkspace" type="button" class="btn btn-outline-secondary hidden" style="position:fixed;right:16px;bottom:84px;z-index:70">Pasang aplikasi</button>\n<div id="busy"');
+  .replace('<p class="login-footnote">','<p class="login-footnote"><button id="installApp" type="button" class="btn btn-outline-secondary hidden">Pasang di HP</button> <button id="dismissInstall" type="button" class="btn btn-outline-secondary hidden">Nanti saja</button></p>\n      <p id="installHint" class="login-footnote hidden"></p>\n      <p class="login-footnote">')
+  .replace('<div id="busy"','<div style="position:fixed;right:16px;bottom:84px;z-index:70"><button id="installAppWorkspace" type="button" class="btn btn-outline-secondary hidden">Pasang aplikasi</button> <button id="dismissInstallWorkspace" type="button" class="btn btn-outline-secondary hidden">Nanti saja</button></div>\n<div id="busy"');
 if(html.includes('<?'))throw new Error('Template GAS belum seluruhnya diganti.');
 fs.writeFileSync(path.join(out,'index.html'),html);
 fs.writeFileSync(path.join(out,'app.js'),js);

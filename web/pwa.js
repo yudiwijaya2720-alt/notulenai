@@ -1,12 +1,21 @@
 'use strict';
 (()=>{
   const buttons=['installApp','installAppWorkspace'].map(id=>document.getElementById(id)).filter(Boolean);
+  const dismissButtons=['dismissInstall','dismissInstallWorkspace'].map(id=>document.getElementById(id)).filter(Boolean);
   const hint=document.getElementById('installHint');
   const standalone=window.matchMedia?.('(display-mode: standalone)').matches||navigator.standalone;
   let installPrompt;
-  const reveal=on=>buttons.forEach(button=>button.classList.toggle('hidden',!on));
+  let dismissed=false;
+  try{dismissed=sessionStorage.getItem('notulen-install-dismissed')==='1';}catch{}
+  const reveal=on=>[...buttons,...dismissButtons].forEach(button=>button.classList.toggle('hidden',!on||dismissed));
   const ios=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
-  if(!standalone&&ios&&hint){hint.textContent='Untuk memasang di iPhone/iPad: buka di Safari, pilih Bagikan, lalu Tambahkan ke Layar Utama.';hint.classList.remove('hidden');}
+  if(!standalone&&!dismissed&&ios&&hint){hint.textContent='Untuk memasang di iPhone/iPad: buka di Safari, pilih Bagikan, lalu Tambahkan ke Layar Utama.';hint.classList.remove('hidden');document.getElementById('dismissInstall')?.classList.remove('hidden');}
+  dismissButtons.forEach(button=>button.addEventListener('click',()=>{
+    dismissed=true;
+    try{sessionStorage.setItem('notulen-install-dismissed','1');}catch{}
+    reveal(false);
+    if(hint)hint.classList.add('hidden');
+  }));
   window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;reveal(!standalone);});
   buttons.forEach(button=>button.addEventListener('click',async()=>{
     if(!installPrompt)return;
