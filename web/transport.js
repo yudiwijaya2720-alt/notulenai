@@ -14,12 +14,12 @@ window.NotulenAPI={
       try{
         const response=await fetch('/api/gas',{
           method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify(payload),signal:controller.signal,cache:'no-store',credentials:'omit'
+          body:JSON.stringify(payload),signal:controller.signal,cache:'no-store',credentials:'same-origin'
         });
         if(!response.ok){
           let detail;
           try{detail=await response.json();}catch(_){}
-          const fallback=response.status===504?'Server belum merespons. Coba lagi beberapa saat.':'Layanan belum tersedia ('+response.status+'). Coba lagi.';
+          const fallback=response.status===504?'Server belum merespons. Coba lagi beberapa saat.':response.status===401?'Akses server ditolak (401). Buka domain Production Vercel atau muat ulang halaman bila memakai URL Preview terproteksi.':'Layanan belum tersedia ('+response.status+'). Coba lagi.';
           const err=new Error(detail?.success===false&&typeof detail.message==='string'?detail.message:fallback);
           err.retryable=response.status===429||response.status>=500;throw err;
         }

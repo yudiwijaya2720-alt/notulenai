@@ -121,3 +121,12 @@ test('transport mengirim _bootstrap pada loginGoogle dan tidak mengulang loginGo
   await assert.rejects(context.window.NotulenAPI.request('loginGoogle',{accessToken:'tok'}),/Tidak dapat menghubungi server/);
   assert.equal(calls,1);assert.equal(sentBody.input._bootstrap,true);
 });
+
+test('transport memakai credentials same-origin agar cookie Deployment Protection Vercel tidak ditolak 401',async()=>{
+  let opts=null;
+  const context={window:{},navigator:{onLine:true},performance:{now:()=>0},AbortController,TypeError,setTimeout,clearTimeout,
+    fetch:async(url,options)=>{opts=options;return {ok:false,status:401,json:async()=>{throw new SyntaxError('HTML');}};}};
+  vm.runInNewContext(fs.readFileSync('web/transport.js','utf8'),context);
+  await assert.rejects(context.window.NotulenAPI.request('login',{}),/401.*Vercel/);
+  assert.equal(opts.credentials,'same-origin');
+});
