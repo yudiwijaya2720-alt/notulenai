@@ -84,3 +84,40 @@ test('manifest, ukuran PNG, dan frontend Vercel tidak bergantung pada HtmlServic
   assert.doesNotMatch(fs.readFileSync('dist/app.js','utf8'),/google\.script/);
   assert.doesNotMatch(fs.readFileSync('dist/index.html','utf8'),/<\?!=/);
 });
+
+test('proxy menolak GAS_API_URL yang kosong (tanpa URL fallback hardcoded) dan mendukung aksi Google Auth/Drive',async()=>{
+  const savedEnv=process.env.GAS_API_URL;
+  delete process.env.GAS_API_URL;
+  try{
+    const res=response();
+    await handler({method:'POST',headers:{},body:{action:'authConfig',input:{}}},res);
+    assert.equal(res.statusCode,503);
+    assert.match(res.body.message,/GAS_API_URL/);
+  }finally{process.env.GAS_API_URL=savedEnv||endpoint;}
+  process.env.GAS_API_URL=endpoint;
+  const original=global.fetch;
+  const forwarded=[];
+  global.fetch=async(url,options)=>{
+    forwarded.push(JSON.parse(options.body));
+    return {ok:true,headers:new Headers({'content-type':'application/json'}),json:async()=>({success:true,data:{ok:true}})};
+  };
+  try{
+    for(const action of ['authConfig','loginGoogle','saveUserDrive','exportOutput','saveUserDriveOutput']){
+      const res=response();
+      await handler({method:'POST',headers:{host:'app.test',origin:'https://app.test'},body:{action,input:{}}},res);
+      assert.equal(res.statusCode,200,action);
+    }
+    const upRes=response();
+    await handler({method:'POST',headers:{host:'app.test',origin:'https://app.test'},body:{action:'beginUpload',input:{id:'j1'}}},upRes);
+    assert.equal(upRes.statusCode,200);
+    assert.equal(forwarded.at(-1).input._origin,'https://app.test');
+  }finally{global.fetch=original;}
+});
+test('transport mengirim _bootstrap pada loginGoogle dan tidak mengulang loginGoogle saat gagal',async()=>{
+  let calls=0, sentBody=null;
+  const context={window:{},navigator:{onLine:true},performance:{now:()=>0},AbortController,TypeError,
+    setTimeout:fn=>{queueMicrotask(fn);return 1;},clearTimeout:()=>{},fetch:async(url,opt)=>{calls++;sentBody=JSON.parse(opt.body);throw new TypeError('Network failed');}};
+  vm.runInNewContext(fs.readFileSync('web/transport.js','utf8'),context);
+  await assert.rejects(context.window.NotulenAPI.request('loginGoogle',{accessToken:'tok'}),/Tidak dapat menghubungi server/);
+  assert.equal(calls,1);assert.equal(sentBody.input._bootstrap,true);
+});

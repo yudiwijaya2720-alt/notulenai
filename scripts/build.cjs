@@ -14,7 +14,9 @@ js=js.slice(0,start)+'function requestApi(action,payload){return window.NotulenA
 js=js.replaceAll('!window.NotulenAPI&&!window.google?.script?.run','!window.NotulenAPI')
   .replace('window.NotulenAPI?location.origin:google.script.host.origin','location.origin');
 if(/google\.script/.test(js))throw new Error('Frontend Vercel masih bergantung pada google.script.');
-html=html.replace("<?!= include('Stylesheet'); ?>",'<link rel="stylesheet" href="./style.css">')
+const googleClientId=(process.env.GOOGLE_CLIENT_ID||process.env.PICKER_CLIENT_ID||'').trim().replace(/[&<>"']/g,'');
+html=html.replace('<?= googleClientId ?>',googleClientId)
+  .replace("<?!= include('Stylesheet'); ?>",'<link rel="stylesheet" href="./style.css">')
   .replace("<?!= include('JavaScript'); ?>",'<script src="./transport.js"></script>\n<script src="./app.js"></script>\n<script src="./pwa.js"></script>')
   .replace('<base target="_top">','<title>NotulenAI</title>\n  <meta name="theme-color" content="#004ac6">\n  <meta name="apple-mobile-web-app-capable" content="yes">\n  <link rel="manifest" href="./manifest.webmanifest">\n  <link rel="apple-touch-icon" href="./icons/icon-192.png">')
   .replace(' onsubmit="login(event); return false;"','')

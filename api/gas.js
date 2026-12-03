@@ -1,5 +1,5 @@
 'use strict';
-const ALLOWED=new Set(['login','logout','bootstrap','createJob','getJob','listJobs','beginUpload','uploadOffset','finishUpload','queueJob','importDrive','saveReview','approveReview','reopenReview','formatJob','savePreview','regenerateField','publish','retryJob','cancelJob','deleteJob','saveTemplate','deleteTemplate','saveUser','saveSettings','getMedia','getRawSegment']);
+const ALLOWED=new Set(['authConfig','login','loginGoogle','logout','bootstrap','createJob','getJob','listJobs','beginUpload','uploadOffset','finishUpload','queueJob','importDrive','saveReview','approveReview','reopenReview','formatJob','savePreview','regenerateField','publish','retryJob','cancelJob','deleteJob','saveTemplate','deleteTemplate','saveUser','saveSettings','saveUserDrive','exportOutput','saveUserDriveOutput','getMedia','getRawSegment']);
 
 /** Proxy dengan tujuan tetap: tidak menerima URL dari pengguna dan tidak mencatat body/token. */
 module.exports=async function handler(req,res){
@@ -9,12 +9,14 @@ module.exports=async function handler(req,res){
   if(req.method!=='POST'){
     res.setHeader('Allow','POST');return reply(405,'Metode tidak didukung.');
   }
-  const endpoint=(process.env.GAS_API_URL||'https://script.google.com/macros/s/AKfycbygAqDGqzrvmja7eGiKi5U8rAZXSUKEpeOo54-vk6TGlQM06awP8AjrCi03EKDyAX7cIg/exec').trim();
+  const endpoint=(process.env.GAS_API_URL||'').trim();
   if(!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(endpoint))return reply(503,'Administrator perlu mengisi GAS_API_URL di Vercel.');
   // Browser hanya boleh memanggil proxy dari origin aplikasi yang sama.
+  let verifiedOrigin='';
   if(req.headers.origin){
     let origin;try{origin=new URL(req.headers.origin);}catch(_){return reply(403,'Origin tidak valid.');}
     if(origin.host!==req.headers.host)return reply(403,'Origin tidak diizinkan.');
+    verifiedOrigin=origin.origin;
   }
   let body=req.body;
   if(typeof body==='string'){try{body=JSON.parse(body);}catch(_){return reply(400,'Format JSON tidak valid.');}}
@@ -24,7 +26,7 @@ module.exports=async function handler(req,res){
   try{
     const upstream=await fetch(endpoint,{
       method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},
-      body:JSON.stringify({action:body.action,input:body.input}),redirect:'follow',signal:controller.signal,cache:'no-store'
+      body:JSON.stringify({action:body.action,input:body.action==='beginUpload'&&verifiedOrigin?Object.assign({},body.input,{_origin:verifiedOrigin}):body.input}),redirect:'follow',signal:controller.signal,cache:'no-store'
     });
     if(!upstream.ok)return reply(502,'Backend Apps Script belum tersedia.');
     const contentType=upstream.headers.get('content-type')||'';

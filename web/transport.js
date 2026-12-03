@@ -4,10 +4,10 @@ window.NotulenAPI={
   metrics:[],
   async request(action,input){
     if(navigator.onLine===false)throw new Error('Tidak ada koneksi internet. Sambungkan kembali lalu coba lagi.');
-    const reads=new Set(['bootstrap','listJobs','getJob','getRawSegment','getMedia','uploadOffset']);
+    const reads=new Set(['authConfig','bootstrap','listJobs','getJob','getRawSegment','getMedia','uploadOffset','exportOutput']);
     const retryable=reads.has(action), started=performance.now();
     const payload={action,input:{...input}};
-    if(action==='login')payload.input._bootstrap=true;
+    if(action==='login'||action==='loginGoogle')payload.input._bootstrap=true;
     for(let attempt=0;attempt<(retryable?3:1);attempt++){
       const controller=new AbortController();
       const timer=setTimeout(()=>controller.abort(),retryable?30000:120000);

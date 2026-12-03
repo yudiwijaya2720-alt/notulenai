@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+  <meta name="notulen-google-client-id" content="<?= googleClientId ?>">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
   <?!= include('Stylesheet'); ?>
 </head>
@@ -62,10 +64,22 @@
       <div class="login-form-inner">
         <div class="login-form-head">
           <h2>Masuk ke Akun Anda</h2>
-          <p>Gunakan kredensial resmi terdaftar untuk mengakses ruang kerja notulen.</p>
+          <p>Masuk cepat dengan akun Google (otomatis terdaftar) atau gunakan email &amp; password terdaftar.</p>
         </div>
         <form id="loginForm" novalidate action="javascript:void(0)" onsubmit="login(event); return false;">
           <div id="loginError" class="alert alert-danger hidden" role="alert"></div>
+          <button id="googleLoginBtn" type="button" class="btn-google w-100">
+            <svg class="google-g-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3.01h3.88c2.27-2.09 3.54-5.17 3.54-8.88z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.01c-1.07.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.28 14.28A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.38-2.28v-3.1H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.38l3.99-3.1z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l3.99 3.1c.95-2.85 3.6-4.97 6.72-4.97z"/></svg>
+            <span id="googleLoginLabel">Masuk dengan Google</span>
+          </button>
+          <div id="loginGoogleGuide" class="login-drive-hint">
+            <span class="material-symbols-outlined" aria-hidden="true">add_to_drive</span>
+            <div>
+              <strong>Menggunakan Google Drive Anda</strong>
+              <p>Saat masuk dengan Google, aplikasi meminta izin minimal (<code>drive.file</code>) untuk membuat folder <strong>NotulenAI</strong> di Drive Anda, memilih file audio via Picker, dan menyimpan hasil Docs/PDF/DOCX langsung ke Drive pribadi Anda. Aplikasi tidak membaca file lain di Drive Anda.</p>
+            </div>
+          </div>
+          <div class="login-divider" role="separator"><span>atau masuk dengan email &amp; password</span></div>
           <label class="field-label mt-0" for="loginEmail">Email</label>
           <div class="input-icon-wrap">
             <span class="material-symbols-outlined input-icon" aria-hidden="true">mail</span>
@@ -87,7 +101,7 @@
           </button>
         </form>
       </div>
-      <p class="login-footnote">Belum punya akses? Hubungi Admin Sistem Anda.</p>
+      <p class="login-footnote">Pengguna baru dapat langsung <strong>Masuk dengan Google</strong> atau menghubungi Admin Sistem.</p>
     </div>
   </div>
 </section>
@@ -254,6 +268,34 @@
               <p class="muted mb-0" id="insight">Data akan tampil setelah terhubung.</p>
             </div>
 
+            <div id="userDriveCard" class="card-panel user-drive-card">
+              <div class="panel-heading mb-2">
+                <div class="d-flex align-items-center gap-2">
+                  <span class="material-symbols-outlined text-accent" aria-hidden="true">add_to_drive</span>
+                  <h3>Google Drive Saya</h3>
+                </div>
+                <span id="userDriveBadge" class="status-chip">Belum terhubung</span>
+              </div>
+              <p id="userDriveStatus" class="muted mb-2">Hubungkan Google Drive pribadi Anda untuk memilih rekaman tanpa berbagi manual dan menyimpan hasil notulen langsung ke folder <strong>NotulenAI</strong> milik Anda.</p>
+              <div class="d-flex gap-2 flex-wrap">
+                <button id="connectUserDrive" type="button" class="btn btn-outline-primary btn-sm">
+                  <span class="material-symbols-outlined" aria-hidden="true">link</span>
+                  <span>Hubungkan Google Drive</span>
+                </button>
+                <a id="openUserDriveFolder" class="btn btn-outline-secondary btn-sm hidden" target="_blank" rel="noopener">
+                  <span class="material-symbols-outlined" aria-hidden="true">folder_open</span>
+                  <span>Buka Folder Drive</span>
+                </a>
+                <button id="toggleDriveGuide" type="button" class="text-button">Panduan Drive</button>
+              </div>
+              <div id="userDriveGuidePanel" class="drive-guide-steps mt-3">
+                <div class="drive-guide-title">Instruksi Menggunakan Google Drive Anda</div>
+                <div class="drive-guide-step"><span class="drive-guide-num">1</span><div><strong>Hubungkan Akun Google</strong><p>Klik <em>Masuk dengan Google</em> atau <em>Hubungkan Google Drive</em> dan setujui izin terbatas (<code>drive.file</code>). Folder <strong>My Drive / NotulenAI</strong> dibuat otomatis.</p></div></div>
+                <div class="drive-guide-step"><span class="drive-guide-num">2</span><div><strong>Pilih Audio dari Drive Anda</strong><p>Di menu <em>Transkripsi baru</em>, tekan <strong>Pilih dari Drive Saya</strong> untuk mengambil file langsung dari Drive Anda (durasi terdeteksi otomatis &amp; tidak perlu share ke admin).</p></div></div>
+                <div class="drive-guide-step"><span class="drive-guide-num">3</span><div><strong>Simpan Hasil Notulen ke Drive Anda</strong><p>Setelah notulen selesai, klik <strong>Simpan ke Google Drive Saya</strong> agar Google Docs, PDF, dan DOCX tersimpan permanen di Drive Anda (aman dari retensi server).</p></div></div>
+              </div>
+            </div>
+
             <div class="card-panel ai-status-card">
               <div class="panel-heading mb-2">
                 <div class="d-flex align-items-center gap-2">
@@ -309,10 +351,22 @@
               <div class="divider"><span>atau dari Google Drive</span></div>
               <div class="d-flex gap-2 flex-wrap flex-sm-nowrap">
                 <input id="driveLink" class="form-control" aria-label="Tautan file Google Drive" placeholder="Tempel tautan file Google Drive">
-                <button id="driveImport" class="btn btn-outline-secondary" type="button">Gunakan</button>
-                <button id="drivePicker" class="btn btn-outline-secondary hidden" type="button" title="Pilih file melalui Google Picker">Pilih</button>
+                <button id="driveImport" class="btn btn-outline-secondary" type="button">Gunakan tautan</button>
+                <button id="drivePicker" class="btn btn-outline-primary hidden" type="button" title="Pilih file langsung dari Google Drive Anda">
+                  <span class="material-symbols-outlined" aria-hidden="true">add_to_drive</span>
+                  <span>Pilih dari Drive Saya</span>
+                </button>
               </div>
-              <p class="help">Import langsung: maksimal 10 menit / 24 MB. File harus dibagikan ke akun operasional. Media panjang dipilih melalui upload untuk dipecah otomatis.</p>
+              <div id="newDriveGuide" class="new-drive-guide mt-2">
+                <span class="material-symbols-outlined" aria-hidden="true">info</span>
+                <div>
+                  <strong>Cara memakai Google Drive Anda:</strong>
+                  <ul>
+                    <li><strong>Pilih dari Drive Saya (disarankan):</strong> Ambil audio/video langsung dari Google Drive Anda via Google Picker tanpa perlu membagikan file ke admin. Durasi otomatis terdeteksi dan file panjang akan dipecah otomatis.</li>
+                    <li><strong>Tempel tautan Drive:</strong> Untuk file maksimal 10 menit / 24 MB yang telah dibagikan ke akun operasional.</li>
+                  </ul>
+                </div>
+              </div>
             </div>
 
             <div id="recordPanel" class="card-panel hidden">
@@ -906,8 +960,8 @@
           <div class="security-architecture-banner mt-4">
             <span class="material-symbols-outlined" aria-hidden="true">security</span>
             <div>
-              <strong>Arsitektur Keamanan Sandi &amp; Sesi</strong>
-              <p class="m-0">Hashing HMAC-SHA256 dengan salt unik per akun di Google Sheets (<code>User</code>), token sesi berlaku 12 jam, serta pencabutan akses otomatis saat akun dinonaktifkan atau sandi diganti.</p>
+              <strong>Arsitektur Keamanan Autentikasi, Sesi &amp; Google Drive</strong>
+              <p class="m-0">Login Google diverifikasi server-side melalui Google OAuth (<code>GOOGLE_CLIENT_ID</code> di Script Properties) dengan izin Drive terbatas (<code>drive.file</code>). Hash sandi HMAC-SHA256 + salt disimpan di <code>Script Properties</code> (bukan di Google Sheets), token sesi berlaku 12 jam, dan akses dicabut otomatis saat akun dinonaktifkan.</p>
             </div>
           </div>
         </div>

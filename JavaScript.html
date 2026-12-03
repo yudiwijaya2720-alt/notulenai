@@ -2,8 +2,8 @@
 'use strict';
 /* SPA, perekam, IndexedDB, upload resumable, review dan preview. */
 const $=id=>document.getElementById(id);
-const S={user:null,token:'',jobs:[],templates:[],settings:{},users:[],source:'UPLOAD',media:null,drive:null,job:null,
-  busy:0,segmentPage:0,dirty:false,editSequence:0,savePromise:null,pollTimer:null,chart:null,previewDirty:false,templateFilter:'ALL',editingTemplateId:''};
+const S={user:null,userDrive:null,googleAuth:{clientId:'',accessToken:'',expiresAt:0,email:'',scope:''},token:'',jobs:[],templates:[],settings:{},users:[],source:'UPLOAD',media:null,drive:null,job:null,
+  busy:0,segmentPage:0,dirty:false,editSequence:0,savePromise:null,pollTimer:null,chart:null,previewDirty:false,templateFilter:'ALL',editingTemplateId:'',driveGuideOpen:false};
 const STATUS={DRAFT:'Draf',UPLOADING:'Upload tertunda',QUEUED:'Dalam antrean',TRANSCRIBING:'Transkripsi',IN_REVIEW:'Perlu review',
   REVIEWED:'Review selesai',FORMATTING:'Menyusun notulen',FORMATTED_PREVIEW:'Preview siap',PUBLISHING:'Membuat dokumen',COMPLETED:'Selesai',
   NEEDS_ATTENTION:'Perlu tindakan',CANCELED:'Dibatalkan',DELETE_PENDING:'Menunggu penghapusan',DELETED:'Dihapus'};
@@ -11,6 +11,7 @@ const ACTIVE=['QUEUED','TRANSCRIBING','FORMATTING','PUBLISHING','DELETE_PENDING'
 const R={stream:null,recorder:null,context:null,analyser:null,frame:null,tick:null,elapsed:0,started:0,chunks:[],id:null,mime:'',chain:Promise.resolve(),localOk:false,interrupted:false,wake:null};
 const U={running:false,paused:false,canceled:false,jobId:null,parts:[],controller:null};
 let toastTimer,saveTimer,dbPromise,ffmpegPromise,audioUrl,inputUrl;
+const scriptCache=new Map();
 
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function formatTime(sec){const n=Math.max(0,Math.floor(Number(sec)||0));return [Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,'0')).join(':');}
@@ -24,7 +25,7 @@ function showAuth(ok){show('loginScreen',!ok);show('appLayout',ok);}
 async function call(action,input={},quiet=false){
   if(!window.NotulenAPI&&!window.google?.script?.run)throw new Error('Layanan aplikasi belum tersedia. Muat ulang halaman.');
   const payload=Object.assign({},input||{}), token=getToken();
-  if(token&&action!=='login')payload._token=token;
+  if(token&&action!=='login'&&action!=='loginGoogle'&&action!=='authConfig')payload._token=token;
   if(!quiet){S.busy++;show('busy');}
   try{
     const r=await requestApi(action,payload);
@@ -32,7 +33,7 @@ async function call(action,input={},quiet=false){
     return r.data;
   }
   catch(e){
-    if(/^Sesi /.test(e.message||'')&&action!=='login'&&action!=='logout'){
+    if(/^Sesi /.test(e.message||'')&&action!=='login'&&action!=='loginGoogle'&&action!=='authConfig'&&action!=='logout'){
       clearTimeout(S.pollTimer);S.user=null;S.job=null;setToken('');showAuth(false);
       $('loginError').textContent=e.message;show('loginError');
     }
@@ -155,16 +156,20 @@ async function bootstrap(initialData){
     try{if($('topDate'))$('topDate').textContent=new Date().toLocaleDateString('id-ID',{weekday:'long',day:'numeric',month:'long',year:'numeric'});}catch(_){}
     show('navSettings',S.user.role==='ADMIN');show('mobileNavSettings',S.user.role==='ADMIN');if(S.user.role!=='ADMIN'&&$('page-settings')?.classList.contains('active'))await navigate('home');
     if($('meetingDate'))$('meetingDate').value=new Date().toLocaleDateString('en-CA');
-    renderDashboard();renderHistory();renderTemplates();renderSettings();syncThemeIcons();
-    show('drivePicker',!!(S.settings.pickerKey&&S.settings.pickerClientId&&S.settings.pickerProject));
+    S.userDrive=data.userDrive||null;
+    const gCid=S.settings.googleClientId||S.settings.pickerClientId||'';
+    if(gCid){S.googleAuth.clientId=gCid;try{localStorage.setItem('notulenai-google-client-id',gCid);}catch(_){}}
+    S.driveGuideOpen=!S.userDrive;
+    renderDashboard();renderUserDriveCard();renderHistory();renderTemplates();renderSettings();syncThemeIcons();
+    show('drivePicker',!!(S.settings.pickerKey&&gCid&&S.settings.pickerProject));
     if(!S.settings.aiConfigured)toast('Admin perlu mengisi GEMINI_API_KEY sebelum memulai transkripsi.',true);
     await loadRecoveries();schedulePoll();
   }catch(e){if(getToken()){showAuth(true);if($('bootError'))$('bootError').textContent=e.message;show('bootError');}}
 }
-function schedulePoll(){clearTimeout(S.pollTimer);if(!S.user||!getToken())return;S.pollTimer=setTimeout(async()=>{
+function schedulePoll(){clearTimeout(S.pollTimer);if(!S.user||!getToken())return;const hasActive=S.jobs.some(j=>ACTIVE.includes(j.status))||(S.job&&ACTIVE.includes(S.job.status));const delay=document.hidden?90000:(hasActive?10000:60000);S.pollTimer=setTimeout(async()=>{
   try{if(!document.hidden&&S.user&&getToken()){await refresh();if(S.job&&ACTIVE.includes(S.job.status)&&!S.dirty&&!S.previewDirty)await openJob(S.job.id,false);}}
   catch(e){$('networkText').textContent='Sinkronisasi tertunda';}finally{schedulePoll();}
-},document.hidden?30000:10000);}
+},delay);}
 
 /* IndexedDB berisi Blob; tidak menyimpan audio di localStorage. */
 function localDb(){if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{if(!window.indexedDB)return reject(new Error('IndexedDB tidak tersedia.'));const req=indexedDB.open('notulenai-private-v1',1);req.onupgradeneeded=()=>req.result.createObjectStore('items',{keyPath:'id'});req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);req.onblocked=()=>reject(new Error('Tutup tab NotulenAI lain untuk membuka penyimpanan lokal.'));});return dbPromise;}
@@ -254,7 +259,7 @@ function pauseRecording(){if(!R.recorder)return;if(R.recorder.state==='recording
 function stopRecording(){if(R.recorder&&R.recorder.state!=='inactive'){if(R.started){R.elapsed+=performance.now()-R.started;R.started=0;}R.recorder.stop();$('recordState').textContent='Menyelesaikan rekaman…';$('stopRecord').disabled=true;}}
 
 /* Analisis dan normalisasi: WASM single-thread, tanpa SharedArrayBuffer. */
-async function script(src){return new Promise((resolve,reject)=>{const tag=document.createElement('script');tag.src=src;tag.onload=resolve;tag.onerror=()=>reject(new Error('Aset eksternal gagal dimuat. Periksa koneksi atau kebijakan jaringan.'));document.head.appendChild(tag);});}
+async function script(src){if(scriptCache.has(src))return scriptCache.get(src);const p=new Promise((resolve,reject)=>{const existing=document.querySelector('script[src="'+src+'"]');if(existing&&existing.dataset.loaded==='1')return resolve();const tag=existing||document.createElement('script');tag.addEventListener('load',()=>{tag.dataset.loaded='1';resolve();},{once:true});tag.addEventListener('error',()=>{scriptCache.delete(src);reject(new Error('Aset eksternal gagal dimuat. Periksa koneksi atau kebijakan jaringan.'));},{once:true});if(!existing){tag.src=src;tag.async=true;document.head.appendChild(tag);}});scriptCache.set(src,p);return p;}
 async function blobUrl(url,type){const res=await fetch(url);if(!res.ok)throw new Error('Gagal memuat mesin konversi ('+res.status+').');return URL.createObjectURL(new Blob([await res.arrayBuffer()],{type}));}
 async function ffmpeg(){
   if(!ffmpegPromise){
@@ -386,15 +391,200 @@ async function useDrive(){
   const minutes=Number(window.prompt('Durasi file dalam menit (maksimal 10 menit untuk import langsung):',''));if(!Number.isFinite(minutes)||minutes<=0||minutes>10)throw new Error('Durasi import langsung harus lebih dari 0 sampai 10 menit.');
   S.drive={id:m[0],duration:minutes*60};S.media=null;$('mediaName').textContent='File Google Drive';$('mediaDetails').textContent=formatTime(minutes*60)+' · akses dan format akan diverifikasi server';$('inputPlayer').removeAttribute('src');show('selectedMedia');show('downloadRecording',false);show('recoveredLabel',false);toast('File Drive dipilih. Lengkapi metadata lalu mulai.');
 }
+const GOOGLE_DRIVE_SCOPE='openid email profile https://www.googleapis.com/auth/drive.file';
+function metaGoogleClientId(){
+  const v=(document.querySelector('meta[name="notulen-google-client-id"]')?.content||'').trim();
+  return v&&!v.includes('<?')?v:'';
+}
+function getCachedGoogleClientId(){
+  if(S.googleAuth.clientId)return S.googleAuth.clientId;
+  const fromSettings=S.settings?.googleClientId||S.settings?.pickerClientId||'';
+  if(fromSettings){S.googleAuth.clientId=fromSettings;return fromSettings;}
+  const fromMeta=metaGoogleClientId();
+  if(fromMeta){S.googleAuth.clientId=fromMeta;return fromMeta;}
+  try{const cached=(localStorage.getItem('notulenai-google-client-id')||'').trim();if(cached){S.googleAuth.clientId=cached;return cached;}}catch(_){}
+  return '';
+}
+async function resolveGoogleClientId(){
+  const local=getCachedGoogleClientId();
+  if(local)return {clientId:local,fetched:false};
+  const cfg=await call('authConfig',{},true);
+  const cid=String(cfg?.googleClientId||'').trim();
+  if(!cid)throw new Error('Login Google belum dikonfigurasi admin. Isi GOOGLE_CLIENT_ID di Script Properties Apps Script (dan opsional di Environment Variables Vercel).');
+  S.googleAuth.clientId=cid;
+  try{localStorage.setItem('notulenai-google-client-id',cid);}catch(_){}
+  return {clientId:cid,fetched:true};
+}
+function hasActiveUserDriveToken(){
+  return Boolean(S.googleAuth.accessToken&&S.googleAuth.expiresAt>Date.now()+60000);
+}
+async function requestGoogleAccessToken(clientId,options={}){
+  if(!window.google?.accounts?.oauth2)await script('https://accounts.google.com/gsi/client');
+  if(!window.google?.accounts?.oauth2)throw new Error('Layanan Google Identity belum siap. Periksa koneksi internet atau nonaktifkan pemblokir skrip Google.');
+  return new Promise((resolve,reject)=>{
+    const cfg={
+      client_id:clientId,
+      scope:GOOGLE_DRIVE_SCOPE,
+      callback:r=>{
+        if(r.error){reject(new Error(r.error==='access_denied'?'Izin akun Google dibatalkan oleh pengguna.':'Otorisasi Google gagal: '+r.error));return;}
+        const ttl=Math.max(300,Number(r.expires_in)||3500)*1000;
+        S.googleAuth.accessToken=r.access_token;
+        S.googleAuth.expiresAt=Date.now()+ttl;
+        S.googleAuth.scope=r.scope||GOOGLE_DRIVE_SCOPE;
+        resolve(r.access_token);
+      },
+      error_callback:err=>{
+        const kind=err?.type||'';
+        if(kind==='popup_failed_to_open')reject(new Error('Popup Google diblokir browser. Izinkan popup lalu klik tombol Google sekali lagi.'));
+        else reject(new Error('Masuk/izin Google dibatalkan.'));
+      }
+    };
+    if(options.hint)cfg.hint=options.hint;
+    if(options.prompt)cfg.prompt=options.prompt;
+    const client=window.google.accounts.oauth2.initTokenClient(cfg);
+    client.requestAccessToken({prompt:options.prompt??''});
+  });
+}
+async function ensureUserDriveToken(interactive=true){
+  if(hasActiveUserDriveToken())return S.googleAuth.accessToken;
+  if(!interactive)return '';
+  const {clientId}=await resolveGoogleClientId();
+  return requestGoogleAccessToken(clientId,{hint:S.user?.email||''});
+}
+async function ensureUserDriveFolder(silent=false,tokenOverride=''){
+  const token=tokenOverride||await ensureUserDriveToken(!silent);
+  if(!token)return null;
+  const auth={Authorization:'Bearer '+token};
+  if(S.userDrive?.folderId){
+    try{
+      const check=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(S.userDrive.folderId)+'?fields=id,name,trashed',{headers:auth});
+      if(check.ok){const meta=await check.json();if(meta?.id&&!meta.trashed)return S.userDrive;}
+    }catch(_){}
+  }
+  const q=encodeURIComponent("name='NotulenAI' and mimeType='application/vnd.google-apps.folder' and trashed=false");
+  const findRes=await fetch('https://www.googleapis.com/drive/v3/files?q='+q+'&fields=files(id,name)&pageSize=1',{headers:auth});
+  if(!findRes.ok)throw new Error('Gagal memeriksa folder Google Drive Anda ('+findRes.status+'). Pastikan izin Google Drive disetujui.');
+  const found=await findRes.json();
+  let folder=found?.files?.[0];
+  if(!folder){
+    const createRes=await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name',{
+      method:'POST',
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({name:'NotulenAI',mimeType:'application/vnd.google-apps.folder'})
+    });
+    if(!createRes.ok)throw new Error('Gagal membuat folder NotulenAI di Google Drive Anda ('+createRes.status+').');
+    folder=await createRes.json();
+  }
+  const saved=await call('saveUserDrive',{folderId:folder.id,folderName:folder.name||'NotulenAI'},silent);
+  S.userDrive=saved;
+  renderUserDriveCard();
+  return saved;
+}
+function renderUserDriveCard(){
+  const badge=$('userDriveBadge'),statusEl=$('userDriveStatus'),btn=$('connectUserDrive'),openBtn=$('openUserDriveFolder'),guide=$('userDriveGuidePanel'),toggle=$('toggleDriveGuide');
+  if(!badge||!statusEl)return;
+  const d=S.userDrive, hasSession=hasActiveUserDriveToken();
+  const configured=!!(S.settings?.googleClientId||S.settings?.pickerClientId||getCachedGoogleClientId());
+  if(d&&d.folderId){
+    badge.className='status-chip green';
+    badge.textContent=hasSession?'Terhubung aktif':'Folder tersimpan';
+    statusEl.innerHTML='Folder <strong>My Drive / '+esc(d.folderName||'NotulenAI')+'</strong> siap digunakan untuk menyimpan hasil notulen (Google Docs, PDF, DOCX) ke Drive pribadi Anda.';
+    if(openBtn){openBtn.href=d.folderUrl||('https://drive.google.com/drive/folders/'+encodeURIComponent(d.folderId));show('openUserDriveFolder',true);}
+    if(btn)btn.innerHTML='<span class="material-symbols-outlined" aria-hidden="true">sync</span><span>Hubungkan ulang Drive</span>';
+  }else{
+    badge.className='status-chip '+(configured?'amber':'');
+    badge.textContent=configured?'Belum terhubung':'Perlu Client ID';
+    statusEl.innerHTML=configured
+      ?'Hubungkan Google Drive pribadi Anda agar folder <strong>NotulenAI</strong> dibuat otomatis untuk menyimpan hasil notulen dan mengambil audio via Picker.'
+      :'Admin belum mengisi <code>GOOGLE_CLIENT_ID</code>. Setelah dikonfigurasi, Anda dapat menghubungkan Google Drive pribadi di sini.';
+    show('openUserDriveFolder',false);
+    if(btn)btn.innerHTML='<span class="material-symbols-outlined" aria-hidden="true">link</span><span>Hubungkan Google Drive</span>';
+  }
+  if(guide)guide.classList.toggle('hidden',!S.driveGuideOpen);
+  if(toggle)toggle.textContent=S.driveGuideOpen?'Sembunyikan panduan':'Lihat instruksi Drive';
+}
+async function connectUserDrive(){
+  const token=await ensureUserDriveToken(true);
+  const folder=await ensureUserDriveFolder(false,token);
+  if(folder){
+    S.driveGuideOpen=false;
+    renderUserDriveCard();
+    toast('Google Drive Anda terhubung ke folder "'+folder.folderName+'".');
+  }
+}
+function base64ToBytes(b64){
+  const bin=atob(b64),out=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);
+  return out;
+}
+async function uploadToUserDriveMultipart(token,metadata,rawBytes,mediaMimeType){
+  const boundary='notulenai_'+((window.crypto?.randomUUID?.()||String(Date.now())).replace(/-/g,''));
+  const head='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify(metadata)+'\r\n--'+boundary+'\r\nContent-Type: '+mediaMimeType+'\r\n\r\n';
+  const tail='\r\n--'+boundary+'--';
+  const body=new Blob([head,rawBytes,tail],{type:'multipart/related; boundary='+boundary});
+  const res=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',{
+    method:'POST',
+    headers:{Authorization:'Bearer '+token,'Content-Type':'multipart/related; boundary='+boundary},
+    body
+  });
+  if(!res.ok)throw new Error('Gagal mengunggah berkas ke Google Drive Anda ('+res.status+').');
+  return res.json();
+}
+async function saveJobOutputToUserDrive(jobId){
+  if(!S.job||S.job.id!==jobId||!S.job.output)throw new Error('Dokumen final belum tersedia.');
+  const token=await ensureUserDriveToken(true);
+  const folder=await ensureUserDriveFolder(false,token);
+  if(!folder?.folderId)throw new Error('Folder NotulenAI di Google Drive Anda belum siap.');
+  S.busy++;show('busy');
+  try{
+    const baseTitle=String(S.job.title||'Notulen').slice(0,120)+' — Notulen r'+(S.job.output.revision||S.job.revision||1);
+    let docId='',pdfId='',docxId='';
+    if(S.job.output.docxId){
+      const docxExp=await call('exportOutput',{id:jobId,format:'docx'},true);
+      const docxBytes=base64ToBytes(docxExp.base64);
+      const docMeta=await uploadToUserDriveMultipart(token,{name:baseTitle,mimeType:'application/vnd.google-apps.document',parents:[folder.folderId]},docxBytes,docxExp.mimeType);
+      docId=docMeta.id||'';
+      const docxMeta=await uploadToUserDriveMultipart(token,{name:docxExp.fileName,mimeType:docxExp.mimeType,parents:[folder.folderId]},docxBytes,docxExp.mimeType);
+      docxId=docxMeta.id||'';
+    }
+    if(S.job.output.pdfId){
+      const pdfExp=await call('exportOutput',{id:jobId,format:'pdf'},true);
+      const pdfBytes=base64ToBytes(pdfExp.base64);
+      const pdfMeta=await uploadToUserDriveMultipart(token,{name:pdfExp.fileName,mimeType:'application/pdf',parents:[folder.folderId]},pdfBytes,'application/pdf');
+      pdfId=pdfMeta.id||'';
+    }
+    const updated=await call('saveUserDriveOutput',{id:jobId,folderId:folder.folderId,folderName:folder.folderName,docId,pdfId,docxId},true);
+    S.job=Object.assign({},S.job,updated);
+    renderOutput();
+    toast('Notulen (Docs, PDF, DOCX) berhasil disimpan ke Google Drive Anda (My Drive / '+folder.folderName+').');
+  }finally{S.busy--;show('busy',S.busy>0);}
+}
 async function openPicker(){
-  if(!S.settings.pickerClientId||!S.settings.pickerKey)throw new Error('Google Picker belum dikonfigurasi. Gunakan tautan Drive.');
-  await script('https://accounts.google.com/gsi/client');await script('https://apis.google.com/js/api.js');
+  const clientId=S.settings.googleClientId||S.settings.pickerClientId||getCachedGoogleClientId();
+  if(!clientId||!S.settings.pickerKey)throw new Error('Google Picker belum dikonfigurasi admin (PICKER_API_KEY & GOOGLE_CLIENT_ID). Gunakan tautan Drive.');
+  // Token pengguna berasal dari Google Identity (drive.file), bukan token akun operasional.
+  const token=await ensureUserDriveToken(true);
+  await script('https://apis.google.com/js/api.js');
   await new Promise(resolve=>gapi.load('picker',resolve));
-  // Token pengguna berasal dari Google Identity, bukan token akun operasional.
-  const token=await new Promise((resolve,reject)=>{const client=google.accounts.oauth2.initTokenClient({client_id:S.settings.pickerClientId,scope:'https://www.googleapis.com/auth/drive.file',callback:r=>r.error?reject(new Error(r.error)):resolve(r.access_token),error_callback:()=>reject(new Error('Pemilihan Drive dibatalkan.'))});client.requestAccessToken();});
   new google.picker.PickerBuilder().setDeveloperKey(S.settings.pickerKey).setOAuthToken(token).setAppId(S.settings.pickerProject).setOrigin(window.NotulenAPI?location.origin:google.script.host.origin)
-    .addView(new google.picker.DocsView().setMimeTypes('audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/webm,video/mp4,video/webm,video/quicktime'))
-    .setCallback(async data=>{if(data.action===google.picker.Action.PICKED){try{$('driveLink').value=data.docs[0].id;await useDrive();}catch(e){fail(e);}}}).build().setVisible(true);
+    .addView(new google.picker.DocsView().setMimeTypes('audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/webm,audio/x-m4a,video/mp4,video/webm,video/quicktime'))
+    .setCallback(async data=>{
+      if(data.action!==google.picker.Action.PICKED)return;
+      const picked=data.docs?.[0];if(!picked?.id)return;
+      try{
+        progress('Mengambil file dari Google Drive Anda',15,'Mengunduh file terpilih langsung di browser tanpa berbagi ke admin…');
+        const res=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(picked.id)+'?alt=media',{headers:{Authorization:'Bearer '+token}});
+        if(!res.ok)throw new Error('Unduh langsung tidak tersedia ('+res.status+').');
+        const blob=await res.blob();
+        const file=new File([blob],picked.name||'rekaman-drive',{type:picked.mimeType||blob.type||'audio/mpeg'});
+        show('uploadProgressPanel',false);
+        await selectMedia(file);
+        toast('File berhasil diambil langsung dari Google Drive Anda. Durasi terdeteksi otomatis.');
+      }catch(_){
+        show('uploadProgressPanel',false);
+        try{$('driveLink').value=picked.id;await useDrive();}catch(e){fail(e);}
+      }
+    }).build().setVisible(true);
 }
 
 /* Workspace job dan review dengan revisi optimistis server. */
@@ -510,9 +700,12 @@ function openDocument(fileId,kind='doc'){
   $('documentDialog').showModal();
 }
 function renderOutput(){
-  const o=S.job.output;if(!o)return;const stale=Boolean(o.stale||S.job.stale),outs=Array.isArray(S.job.outputs)?S.job.outputs:[];
+  const o=S.job.output;if(!o)return;const stale=Boolean(o.stale||S.job.stale),outs=Array.isArray(S.job.outputs)?S.job.outputs:[],ud=S.job.userDriveOutput,udCurrent=ud&&Number(ud.revision||0)===Number(o.revision||0);
+  const userDriveBox=udCurrent
+    ?'<div class="user-drive-output-box is-saved"><div class="user-drive-output-head"><div><strong>Tersimpan di Google Drive Anda (My Drive / '+esc(ud.folderName||'NotulenAI')+')</strong><p class="help mt-1 mb-0">Salinan Google Docs, PDF, dan DOCX ini dimiliki penuh oleh akun Google Anda dan tidak ikut terhapus oleh retensi server.</p></div><button type="button" class="btn btn-outline-secondary btn-sm" data-save-user-drive="'+esc(S.job.id)+'">Simpan ulang</button></div><div class="user-drive-output-links">'+(ud.docUrl?'<a class="btn btn-outline-primary btn-sm" href="'+esc(ud.docUrl)+'" target="_blank" rel="noopener">Buka Docs Saya</a>':'')+(ud.pdfUrl?'<a class="btn btn-outline-secondary btn-sm" href="'+esc(ud.pdfUrl)+'" target="_blank" rel="noopener">Buka PDF Saya</a>':'')+(ud.docxUrl?'<a class="btn btn-outline-secondary btn-sm" href="'+esc(ud.docxUrl)+'" target="_blank" rel="noopener">Buka DOCX Saya</a>':'')+(ud.folderUrl?'<a class="btn btn-outline-secondary btn-sm" href="'+esc(ud.folderUrl)+'" target="_blank" rel="noopener">Buka Folder NotulenAI</a>':'')+'</div></div>'
+    :'<div class="user-drive-output-box"><div class="user-drive-output-head"><div><strong>Simpan ke Google Drive Saya</strong><p class="help mt-1 mb-0">Salin hasil <strong>Google Docs, PDF, dan DOCX</strong> langsung ke folder <strong>My Drive / NotulenAI</strong> milik Anda sendiri agar tersimpan permanen di luar masa retensi server.</p></div><button type="button" class="btn btn-primary btn-sm" data-save-user-drive="'+esc(S.job.id)+'"><span class="material-symbols-outlined" aria-hidden="true">add_to_drive</span><span>Simpan ke Drive Saya</span></button></div></div>';
   $('outputPanel').classList.toggle('stale',stale);
-  $('outputPanel').innerHTML=`<div class="panel-heading"><div><span class="eyebrow">HASIL PENERBITAN RESMI</span><h3 class="mt-1 mb-0">${stale?'Hasil ini belum mengikuti revisi terbaru.':'Notulen Anda sudah tertata &amp; siap dibagikan.'}</h3></div><span class="status-chip ${stale?'amber':'green'}">${stale?'Versi terdahulu':'Dokumen siap'}</span></div><p class="muted mt-2 mb-0">Transkrip revisi ${Number(o.revision||1)} · Template versi ${Number(o.templateVersion||1)}. Akses dokumen mengikuti izin Google Drive.</p><div class="output-format-grid"><button type="button" class="output-format-btn primary-doc" data-document="${esc(o.docId)}" data-kind="doc"><span class="material-symbols-outlined" aria-hidden="true">description</span><span><strong>Buka Google Docs</strong><small>Dokumen kolaborasi resmi</small></span></button><button type="button" class="output-format-btn" data-document="${esc(o.pdfId)}" data-kind="file"><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span><span><strong>Unduh PDF</strong><small>Arsip tetap siap cetak</small></span></button><button type="button" class="output-format-btn" data-document="${esc(o.docxId)}" data-kind="file"><span class="material-symbols-outlined" aria-hidden="true">article</span><span><strong>Unduh DOCX</strong><small>Salinan Microsoft Word</small></span></button></div>${outs.length>1?`<p class="help mt-3 mb-0">${outs.length} versi penerbitan tersimpan pada folder job Google Drive.</p>`:''}`;
+  $('outputPanel').innerHTML='<div class="panel-heading"><div><span class="eyebrow">HASIL PENERBITAN RESMI</span><h3 class="mt-1 mb-0">'+(stale?'Hasil ini belum mengikuti revisi terbaru.':'Notulen Anda sudah tertata &amp; siap dibagikan.')+'</h3></div><span class="status-chip '+(stale?'amber':'green')+'">'+(stale?'Versi terdahulu':'Dokumen siap')+'</span></div><p class="muted mt-2 mb-0">Transkrip revisi '+Number(o.revision||1)+' · Template versi '+Number(o.templateVersion||1)+'. Akses dokumen mengikuti izin Google Drive.</p><div class="output-format-grid"><button type="button" class="output-format-btn primary-doc" data-document="'+esc(o.docId)+'" data-kind="doc"><span class="material-symbols-outlined" aria-hidden="true">description</span><span><strong>Buka Google Docs</strong><small>Dokumen kolaborasi resmi</small></span></button><button type="button" class="output-format-btn" data-document="'+esc(o.pdfId)+'" data-kind="file"><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span><span><strong>Unduh PDF</strong><small>Arsip tetap siap cetak</small></span></button><button type="button" class="output-format-btn" data-document="'+esc(o.docxId)+'" data-kind="file"><span class="material-symbols-outlined" aria-hidden="true">article</span><span><strong>Unduh DOCX</strong><small>Salinan Microsoft Word</small></span></button></div>'+userDriveBox+(outs.length>1?'<p class="help mt-3 mb-0">'+outs.length+' versi penerbitan tersimpan pada folder job Google Drive.</p>':'');
 }
 
 function renderTemplates(){
@@ -624,18 +817,49 @@ async function login(e){
       show('loginError',true);
       errEl.scrollIntoView?.({block:'nearest'});
     }
-    alert('Pemberitahuan Login:\n' + msg);
   }finally{
     if(btn)btn.disabled=false;
     if(label)label.textContent='Masuk';
   }
 }
 window.login=login;
+async function loginWithGoogle(){
+  const btn=$('googleLoginBtn'), label=$('googleLoginLabel'), errEl=$('loginError');
+  if(btn?.disabled)return;
+  if(btn)btn.disabled=true;
+  if(label)label.textContent='Menghubungkan Google…';
+  if(errEl){errEl.className='alert alert-info';errEl.textContent='Mempersiapkan autentikasi Google…';show('loginError',true);}
+  try{
+    const {clientId}=await resolveGoogleClientId();
+    const accessToken=await requestGoogleAccessToken(clientId,{prompt:'select_account'});
+    if(errEl){errEl.className='alert alert-info';errEl.textContent='Memverifikasi akun Google ke server…';show('loginError',true);}
+    const res=await call('loginGoogle',{accessToken});
+    setToken(res.token);
+    S.googleAuth.email=res.user?.email||'';
+    if(errEl){errEl.className='alert alert-success';errEl.textContent=res.autoRegistered?'Akun baru terdaftar otomatis! Memuat ruang kerja…':'Login Google berhasil! Memuat ruang kerja…';show('loginError',true);}
+    await bootstrap(res.bootstrap);
+    if(res.driveGranted){
+      ensureUserDriveFolder(true,accessToken).then(folder=>{
+        if(folder)toast((res.autoRegistered?'Akun terdaftar otomatis & ':'')+'Google Drive Anda terhubung ke folder "'+folder.folderName+'".');
+      }).catch(()=>{});
+    }else if(res.autoRegistered){
+      toast('Akun Google Anda berhasil terdaftar otomatis.');
+    }
+  }catch(err){
+    const msg=err?.message||String(err||'Login Google gagal.');
+    if(errEl){errEl.className='alert alert-danger';errEl.textContent=msg;show('loginError',true);errEl.scrollIntoView?.({block:'nearest'});}
+  }finally{
+    if(btn)btn.disabled=false;
+    if(label)label.textContent='Masuk dengan Google';
+  }
+}
+window.loginWithGoogle=loginWithGoogle;
 async function logout(){
   if(protectedWork()&&!await confirmAction('Ada perubahan atau proses aktif. Tetap keluar dari akun?','Keluar'))return;
   clearTimeout(S.pollTimer);
   try{if(getToken())await call('logout',{},true);}catch(e){}
-  S.user=null;S.jobs=[];S.users=[];S.job=null;S.dirty=false;S.previewDirty=false;
+  if(S.googleAuth.accessToken&&window.google?.accounts?.oauth2?.revoke){try{window.google.accounts.oauth2.revoke(S.googleAuth.accessToken,()=>{});}catch(_){}}
+  S.user=null;S.userDrive=null;S.googleAuth={clientId:S.googleAuth.clientId,accessToken:'',expiresAt:0,email:'',scope:''};S.jobs=[];S.users=[];S.job=null;S.dirty=false;S.previewDirty=false;
   show('navSettings',false);show('mobileNavSettings',false);document.querySelectorAll('.page').forEach(el=>el.classList.toggle('active',el.id==='page-home'));document.querySelectorAll('[data-nav]').forEach(el=>el.classList.toggle('active',el.dataset.nav==='home'));$('pageTitle').textContent='Ringkasan';
   $('topUserEmail').textContent='—';$('topUserEmail').title='';$('topUserRole').textContent='—';
   setToken('');show('bootError',false);showAuth(false);$('loginError').textContent='';show('loginError',false);
@@ -647,7 +871,7 @@ function renderSettings(){
     ['Akun Anda',S.user.email,ROLE_LABEL[S.user.role]||S.user.role],
     ['Layanan AI',s.aiConfigured?'API key terpasang':'Belum dikonfigurasi',s.model||'Model belum diatur'],
     ['Retensi Server',(s.retentionDays||90)+' hari','Batas durasi 180 menit per job'],
-    ['Pengguna & Penyimpanan',S.user.role==='ADMIN'?users.length+' akun terdaftar':'Drive Organisasi','Drive aplikasi per pemilik job']
+    ['Google Auth & Drive',s.googleAuthEnabled?(s.googleAutoRegister?'Aktif (Auto-register)':'Aktif (Tertutup)'):'Belum diatur',s.googleAllowedDomain?'Domain @'+s.googleAllowedDomain:'Semua akun Google + drive.file']
   ].map(([k,v,sub])=>`<dl class="settings-kpi-card"><dt>${esc(k)}</dt><dd>${esc(v)}<small style="display:block;font-weight:400;margin-top:2px">${esc(sub)}</small></dd></dl>`).join('');
   show('navSettings',S.user.role==='ADMIN');show('mobileNavSettings',S.user.role==='ADMIN');show('adminSettings',S.user.role==='ADMIN');
   $('modelName').value=s.model||'';$('retentionDays').value=s.retentionDays||90;
@@ -657,7 +881,7 @@ function renderSettings(){
     ['P3','Groq API (Cadangan)',s.groqConfigured?'Terkonfigurasi di Script Properties':'Opsional tidak aktif',s.groqConfigured?'green':'',false]
   ].map(([tier,title,desc,cls,primary])=>`<div class="provider-tier-card"><div class="provider-tier-left"><span class="provider-tier-badge ${primary?'':'standby'}">${tier}</span><div><strong>${esc(title)}</strong><small>${esc(desc)}</small></div></div><span class="status-chip ${cls}">${cls==='green'?'Tersedia':cls==='amber'?'Perlu Key':'Siaga'}</span></div>`).join('');
   const q=($('userSearch')?.value||'').toLowerCase().trim(),filteredUsers=users.filter(u=>!q||String(u.email||'').toLowerCase().includes(q)||(ROLE_LABEL[u.role]||u.role||'').toLowerCase().includes(q)),editingEmail=$('userEmail').readOnly?$('userEmail').value:'';
-  $('userList').innerHTML=filteredUsers.length?filteredUsers.map(u=>`<div class="user-card-row ${editingEmail===u.email?'editing':''}"><div class="user-row-main"><div class="user-avatar" aria-hidden="true">${esc((u.email||'?').slice(0,2).toUpperCase())}</div><div><strong class="user-email-label">${esc(u.email)}</strong><div class="user-meta-badges"><span class="soft-badge">${esc(ROLE_LABEL[u.role]||u.role)}</span><span class="status-chip ${u.active?'green':'red'}">${u.active?'Aktif':'Nonaktif'}</span><span class="status-chip ${u.hasPassword?'':'amber'}">${u.hasPassword?'Password aktif':'Belum ada password'}</span></div></div></div><button type="button" class="btn btn-outline-secondary btn-sm" data-edit-user="${esc(u.email)}">Edit</button></div>`).join(''):'<p class="muted m-0">Tidak ada pengguna yang cocok.</p>';
+  $('userList').innerHTML=filteredUsers.length?filteredUsers.map(u=>`<div class="user-card-row ${editingEmail===u.email?'editing':''}"><div class="user-row-main"><div class="user-avatar" aria-hidden="true">${esc((u.email||'?').slice(0,2).toUpperCase())}</div><div><strong class="user-email-label">${esc(u.email)}</strong><div class="user-meta-badges"><span class="soft-badge">${esc(ROLE_LABEL[u.role]||u.role)}</span><span class="status-chip ${u.active?'green':'red'}">${u.active?'Aktif':'Nonaktif'}</span><span class="status-chip ${u.hasPassword||u.hasGoogleAuth?'':'amber'}">${u.hasPassword?'Password aktif':(u.hasGoogleAuth?'Login Google':'Belum ada password')}</span></div></div></div><button type="button" class="btn btn-outline-secondary btn-sm" data-edit-user="${esc(u.email)}">Edit</button></div>`).join(''):'<p class="muted m-0">Tidak ada pengguna yang cocok.</p>';
 }
 
 /* Event delegasi menjaga rerender tetap ringan. */
@@ -682,6 +906,7 @@ document.addEventListener('click',async e=>{try{
   const evidence=e.target.closest('[data-evidence]');if(evidence){const id=evidence.dataset.evidence;const index=S.job.transcript.segments.findIndex(s=>s.id===id);$('transcriptSearch').value='';S.segmentPage=Math.floor(index/40);renderSegments();document.querySelector(`[data-segment="${CSS.escape(id)}"]`)?.scrollIntoView({behavior:'smooth',block:'center'});await seekAudio(S.job.transcript.segments[index].start);}
   const pageBtn=e.target.closest('[data-page-goto]');if(pageBtn&&!pageBtn.disabled){S.segmentPage=Number(pageBtn.dataset.pageGoto);renderSegments();$('segments').scrollIntoView({behavior:'smooth',block:'start'});return;}
   const trigApprove=e.target.closest('[data-trigger-approve]');if(trigApprove){await approveReview();return;}
+  const saveDrive=e.target.closest('[data-save-user-drive]');if(saveDrive){await saveJobOutputToUserDrive(saveDrive.dataset.saveUserDrive);return;}
 }catch(err){fail(err);}});
 document.addEventListener('input',e=>{
   const text=e.target.dataset.editText,speaker=e.target.dataset.editSpeaker;
@@ -694,7 +919,9 @@ document.addEventListener('keydown',e=>{
 // Gunakan listener saja agar handler inline tidak mengirim login dua kali.
 if($('loginForm'))$('loginForm').onsubmit=null;
 if($('loginSubmit'))$('loginSubmit').onclick=null;
-bind('loginForm','submit',login);bind('loginSubmit','click',login);
+bind('loginForm','submit',login);bind('loginSubmit','click',login);bind('googleLoginBtn','click',loginWithGoogle);
+bind('connectUserDrive','click',connectUserDrive);
+bind('toggleDriveGuide','click',()=>{S.driveGuideOpen=!S.driveGuideOpen;renderUserDriveCard();});
 $('loginEmail')?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();$('loginPassword')?.focus();}});
 $('loginPassword')?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();login(e);}});
 bind('toggleLoginPassword','click',()=>togglePassword('loginPassword','toggleLoginPassword'));bind('loginThemeButton','click',toggleTheme);

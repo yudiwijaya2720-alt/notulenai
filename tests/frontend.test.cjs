@@ -11,7 +11,7 @@ function frontend(){
   const runner={withSuccessHandler(fn){this.success=fn;return this;},withFailureHandler(fn){this.failure=fn;return this;},api(action,input){calls.push({action,input});Promise.resolve().then(()=>responder(action,input)).then(data=>this.success({success:true,data}),e=>this.success({success:false,message:e.message}));}};
   w.google={script:{run:runner}};
   let js=fs.readFileSync('JavaScript.html','utf8').replace(/^<script>\s*/,'').replace(/<\/script>\s*$/,'').replace(/\nbootstrap\(\);\s*$/,'');
-  js+='\nwindow.T={S,R,U,esc,formatTime,renderDashboard,renderHistory,renderSegments,renderPreview,renderSettings,selectSource,selectMedia,localPut,localGet,localAll,removeRecording,loadRecoveries,flushReview,markDirty,startRecording,pauseRecording,stopRecording,recordingSeconds,protectedWork,updateRecorder,savePreview,bootstrap,login,logout,getToken,setToken,navigate};';
+  js+='\nwindow.T={S,R,U,esc,formatTime,renderDashboard,renderUserDriveCard,renderHistory,renderSegments,renderPreview,renderOutput,renderSettings,selectSource,selectMedia,localPut,localGet,localAll,removeRecording,loadRecoveries,flushReview,markDirty,startRecording,pauseRecording,stopRecording,recordingSeconds,protectedWork,updateRecorder,savePreview,bootstrap,login,loginWithGoogle,logout,getToken,setToken,navigate,saveJobOutputToUserDrive};';
   w.eval(js);const t=w.T;
   t.S.user={email:'user@org.test',role:'USER'};t.S.settings={maxSeconds:10800,maxFileBytes:2*1024**3,maxPartBytes:24*1024**2,partSeconds:600,aiConfigured:true};
   return {w,t,calls,respond:fn=>responder=fn,close:()=>dom.window.close()};
@@ -97,5 +97,71 @@ test('menu pengaturan hanya tampil dan dapat diakses oleh Admin Sistem',async()=
     assert.equal(f.w.document.getElementById('navSettings').classList.contains('hidden'),false);
     await f.t.navigate('settings');
     assert.equal(f.w.document.getElementById('page-settings').classList.contains('active'),true);
+  }finally{f.close();}
+});
+
+test('login Google memverifikasi token, auto-register, membuat folder NotulenAI di Drive pengguna, dan menampilkan instruksi',async()=>{
+  const f=frontend();
+  try{
+    f.t.setToken('');
+    f.w.google.accounts={oauth2:{initTokenClient:cfg=>({requestAccessToken:()=>cfg.callback({access_token:'ya29.user-drive',expires_in:3500,scope:'openid email profile https://www.googleapis.com/auth/drive.file'})})}};
+    const driveCalls=[];
+    f.w.fetch=async(url,opt)=>{
+      driveCalls.push({url,method:opt?.method||'GET'});
+      if(url.includes('/drive/v3/files?q='))return {ok:true,json:async()=>({files:[]})};
+      if(url.includes('/drive/v3/files?fields=id,name'))return {ok:true,json:async()=>({id:'folder-user-12345',name:'NotulenAI'})};
+      return {ok:false,status:404};
+    };
+    f.respond((action,input)=>{
+      if(action==='authConfig')return {googleAuthEnabled:true,googleClientId:'cid-test.apps.googleusercontent.com',autoRegister:true};
+      if(action==='loginGoogle'){
+        assert.equal(input.accessToken,'ya29.user-drive');
+        return {token:'tok-google',user:{email:'pengguna@gmail.com',role:'USER'},authMethod:'GOOGLE',driveGranted:true,autoRegistered:true,
+          bootstrap:{user:{email:'pengguna@gmail.com',role:'USER'},userDrive:null,version:'1.2.0',jobs:[],templates:[],users:[],settings:{aiConfigured:true,googleAuthEnabled:true,googleClientId:'cid-test.apps.googleusercontent.com',googleAutoRegister:true}}};
+      }
+      if(action==='saveUserDrive'){
+        assert.equal(input.folderId,'folder-user-12345');
+        return {folderId:'folder-user-12345',folderName:'NotulenAI',folderUrl:'https://drive.google.com/drive/folders/folder-user-12345'};
+      }
+      return {};
+    });
+    await f.t.loginWithGoogle();
+    await new Promise(r=>setTimeout(r,30));
+    assert.equal(f.t.getToken(),'tok-google');
+    assert.equal(f.w.document.getElementById('loginScreen').classList.contains('hidden'),true);
+    assert.equal(f.w.document.getElementById('appLayout').classList.contains('hidden'),false);
+    assert.match(f.w.document.getElementById('userDriveBadge').textContent,/Terhubung aktif/);
+    assert.match(f.w.document.getElementById('userDriveStatus').textContent,/NotulenAI/);
+    assert.match(f.w.document.getElementById('userDriveGuidePanel').textContent,/Instruksi Menggunakan Google Drive Anda/);
+    assert.equal(driveCalls.length,2);
+  }finally{f.close();}
+});
+test('output panel menyediakan tombol Simpan ke Drive Saya dan menyalin Docs, PDF, DOCX ke Google Drive pengguna',async()=>{
+  const f=frontend();
+  try{
+    f.t.S.googleAuth={clientId:'cid-test',accessToken:'ya29.active-tok',expiresAt:Date.now()+3600000,email:'user@org.test',scope:'https://www.googleapis.com/auth/drive.file'};
+    f.t.S.userDrive={folderId:'1UserFolder12345',folderName:'NotulenAI',folderUrl:'https://drive.google.com/drive/folders/1UserFolder12345'};
+    f.t.S.job={id:'job-9',title:'Rapat Evaluasi',status:'COMPLETED',revision:1,output:{docId:'srv-doc',pdfId:'srv-pdf',docxId:'srv-docx',revision:1,templateVersion:1}};
+    f.t.renderOutput();
+    assert.match(f.w.document.getElementById('outputPanel').textContent,/Simpan ke Google Drive Saya/);
+    let uploadCount=0;
+    f.w.fetch=async(url,opt)=>{
+      if(url.includes('/drive/v3/files/1UserFolder12345'))return {ok:true,json:async()=>({id:'1UserFolder12345',name:'NotulenAI',trashed:false})};
+      if(url.includes('/upload/drive/v3/files?uploadType=multipart')){uploadCount++;return {ok:true,json:async()=>({id:'1UploadedFile00'+uploadCount})};}
+      return {ok:false,status:404};
+    };
+    f.respond((action,input)=>{
+      if(action==='exportOutput')return {format:input.format,fileName:'Rapat_Evaluasi.'+input.format,mimeType:input.format==='pdf'?'application/pdf':'application/vnd.openxmlformats-officedocument.wordprocessingml.document',base64:'SGVsbG8=',size:5,revision:1};
+      if(action==='saveUserDriveOutput'){
+        assert.equal(input.folderId,'1UserFolder12345');
+        assert.ok(input.docId&&input.pdfId&&input.docxId);
+        return {userDriveOutput:{folderId:input.folderId,folderName:input.folderName,folderUrl:'https://drive.google.com/drive/folders/'+input.folderId,docId:input.docId,docUrl:'https://docs.google.com/document/d/'+input.docId+'/edit',pdfId:input.pdfId,pdfUrl:'https://drive.google.com/file/d/'+input.pdfId+'/view',docxId:input.docxId,docxUrl:'https://drive.google.com/file/d/'+input.docxId+'/view',revision:1}};
+      }
+      return {};
+    });
+    await f.t.saveJobOutputToUserDrive('job-9');
+    assert.equal(uploadCount,3);
+    assert.match(f.w.document.getElementById('outputPanel').textContent,/Tersimpan di Google Drive Anda/);
+    assert.match(f.w.document.getElementById('outputPanel').innerHTML,/Buka Docs Saya/);
   }finally{f.close();}
 });

@@ -338,3 +338,95 @@ test('db dan root memberi pesan Execute as Me saat DriveApp atau SpreadsheetApp 
   h.c.DriveApp.getFolderById=()=>{throw new Error('Access denied: DriveApp');};
   assert.throws(()=>h.c.root_(),/Execute as: Me/);
 });
+
+test('resetPasswordAdmin menolak pemanggil non-operasional, memakai password acak, dan mencabut sesi lama',()=>{
+  const h=harness();h.setActive('admin@org.test');
+  const setup=h.c.setupAppEnvironment();
+  const oldToken=h.c.api('login',{email:'admin@org.test',password:setup.data.adminInitialPassword}).data.token;
+  assert.equal(h.c.api('bootstrap',{_token:oldToken}).success,true);
+  // Pengunjung web anonim atau pengguna lain wajib ditolak
+  h.setActive('');
+  assert.equal(h.c.resetPasswordAdmin().success,false);
+  h.setActive('user@org.test');
+  assert.equal(h.c.resetPasswordAdmin().success,false);
+  // Hanya akun operasional di editor yang diizinkan
+  h.setActive('admin@org.test');
+  const res=h.c.resetPasswordAdmin();
+  assert.equal(res.success,true);
+  assert.equal(res.data.email,'admin@org.test');
+  assert.equal(res.data.password,undefined);
+  // Sesi lama dicabut dan password hardcoded lama tidak berlaku
+  assert.equal(h.c.api('bootstrap',{_token:oldToken}).success,false);
+  assert.equal(h.c.api('login',{email:'admin@org.test',password:'AdminNotulen2026!'}).success,false);
+});
+test('authConfig mengembalikan konfigurasi Google Auth publik tanpa membocorkan rahasia',()=>{
+  const h=harness();
+  const off=h.c.api('authConfig',{});
+  assert.equal(off.success,true);assert.equal(off.data.googleAuthEnabled,false);
+  h.properties.GOOGLE_CLIENT_ID='123456-test.apps.googleusercontent.com';
+  const on=h.c.api('authConfig',{});
+  assert.equal(on.success,true);assert.equal(on.data.googleAuthEnabled,true);
+  assert.equal(on.data.googleClientId,'123456-test.apps.googleusercontent.com');
+  assert.equal(on.data.autoRegister,true);
+  assert.ok(!JSON.stringify(on).includes(h.properties.GEMINI_API_KEY));
+});
+test('loginGoogle memverifikasi token server-side, mendukung auto-register, domain opsional, dan edit peran tanpa password',()=>{
+  const h=harness();h.properties.GOOGLE_CLIENT_ID='client-abc.apps.googleusercontent.com';
+  const origFetch=h.c.UrlFetchApp.fetch;
+  // Tolak audience tidak cocok
+  h.c.UrlFetchApp.fetch=(url,opt)=>{
+    assert.equal(url,'https://oauth2.googleapis.com/tokeninfo');
+    return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({aud:'client-lain',email:'baru@gmail.com',email_verified:'true',expires_in:'3500'})};
+  };
+  assert.equal(h.c.api('loginGoogle',{accessToken:'ya29.wrong-aud'}).success,false);
+  // Sukses login Google dengan auto-register + drive.file + _bootstrap
+  h.c.UrlFetchApp.fetch=(url,opt)=>{
+    assert.equal(url,'https://oauth2.googleapis.com/tokeninfo');
+    assert.equal(opt.payload.access_token,'ya29.valid-token');
+    return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({aud:'client-abc.apps.googleusercontent.com',email:'baru@gmail.com',email_verified:'true',scope:'openid email profile https://www.googleapis.com/auth/drive.file',expires_in:'3500'})};
+  };
+  const res=h.c.api('loginGoogle',{accessToken:'ya29.valid-token',_bootstrap:true});
+  assert.equal(res.success,true);
+  assert.equal(res.data.user.email,'baru@gmail.com');
+  assert.equal(res.data.user.role,'USER');
+  assert.equal(res.data.autoRegistered,true);
+  assert.equal(res.data.driveGranted,true);
+  assert.ok(res.data.token&&res.data.bootstrap&&res.data.bootstrap.settings.googleAuthEnabled);
+  assert.ok(h.sheets.AuditLog.some(r=>r[1]==='baru@gmail.com'&&r[3]==='USER_AUTO_REGISTER'));
+  // Admin dapat mengubah peran user Google tanpa harus mengisi password lokal
+  const updated=h.c.saveUser_({email:'admin@org.test',role:'ADMIN'},{email:'baru@gmail.com',role:'TEMPLATE_ADMIN',active:true,password:''});
+  const rec=updated.users.find(u=>u.email==='baru@gmail.com');
+  assert.equal(rec.role,'TEMPLATE_ADMIN');assert.equal(rec.hasGoogleAuth,true);
+  // Akun nonaktif tetap ditolak walau token Google valid
+  h.c.saveUser_({email:'admin@org.test',role:'ADMIN'},{email:'baru@gmail.com',role:'USER',active:false,password:''});
+  assert.equal(h.c.api('loginGoogle',{accessToken:'ya29.valid-token'}).success,false);
+  // Mode tutup auto-register menolak akun baru
+  h.properties.GOOGLE_AUTO_REGISTER='false';
+  h.c.UrlFetchApp.fetch=()=>({getResponseCode:()=>200,getContentText:()=>JSON.stringify({aud:'client-abc.apps.googleusercontent.com',email:'lain@gmail.com',email_verified:'true',expires_in:'3500'})});
+  assert.equal(h.c.api('loginGoogle',{accessToken:'ya29.other'}).success,false);
+  // Filter domain Google Workspace
+  h.properties.GOOGLE_AUTO_REGISTER='true';h.properties.GOOGLE_ALLOWED_DOMAIN='instansi.go.id';
+  assert.equal(h.c.api('loginGoogle',{accessToken:'ya29.other'}).success,false);
+  h.c.UrlFetchApp.fetch=()=>({getResponseCode:()=>200,getContentText:()=>JSON.stringify({aud:'client-abc.apps.googleusercontent.com',email:'staf@instansi.go.id',hd:'instansi.go.id',email_verified:'true',expires_in:'3500'})});
+  assert.equal(h.c.api('loginGoogle',{accessToken:'ya29.domain-ok'}).success,true);
+  // safeError menyensor token Google OAuth & JWT
+  const redacted=h.c.safeError_(new Error('Gagal Bearer ya29.secret_abc dan eyJhbGciOi.eyJzdWIiOi.c2ln'));
+  assert.ok(!redacted.includes('ya29.secret_abc'));assert.ok(!redacted.includes('eyJhbGciOi'));
+  h.c.UrlFetchApp.fetch=origFetch;
+});
+test('saveUserDrive, exportOutput, dan saveUserDriveOutput menjaga isolasi pemilik dan validasi ID',()=>{
+  const h=harness();
+  assert.throws(()=>h.c.saveUserDrive_(h.actor,{folderId:'bad id!'}),/tidak valid/);
+  const saved=h.c.saveUserDrive_(h.actor,{folderId:'1FolderUserValid12345',folderName:'NotulenAI'});
+  assert.equal(saved.folderUrl,'https://drive.google.com/drive/folders/1FolderUserValid12345');
+  assert.equal(h.c.bootstrap_(h.actor).userDrive.folderId,'1FolderUserValid12345');
+  assert.equal(h.c.bootstrap_({email:'other@org.test',role:'USER'}).userDrive,null);
+  h.makeFile('docx-1','DOCXDATA');h.makeFile('pdf-1','PDFDATA');
+  h.seed({status:'COMPLETED',output:{docId:'doc-1',pdfId:'pdf-1',docxId:'docx-1',revision:2}});
+  const exp=h.c.exportOutput_(h.actor,{id:'job-1',format:'docx'});
+  assert.equal(exp.format,'docx');assert.ok(exp.base64&&exp.size>0);
+  assert.throws(()=>h.c.exportOutput_({email:'other@org.test',role:'USER'},{id:'job-1',format:'docx'}),/akses ditolak/);
+  const updated=h.c.saveUserDriveOutput_(h.actor,{id:'job-1',folderId:'1FolderUserValid12345',folderName:'NotulenAI',docId:'1UserDocId12345',pdfId:'1UserPdfId12345',docxId:'1UserDocxId12345'});
+  assert.equal(updated.userDriveOutput.docUrl,'https://docs.google.com/document/d/1UserDocId12345/edit');
+  assert.equal(h.c.getJob_(h.actor,{id:'job-1'}).userDriveOutput.pdfId,'1UserPdfId12345');
+});
